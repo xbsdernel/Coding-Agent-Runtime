@@ -5,6 +5,7 @@ Explicit finite state machine::
     awaiting_model --(tool calls)--> executing_tool --(results)--> awaiting_model
     awaiting_model --(submit)------> submitted            [terminal]
     any state      --(budget hit)--> budget_exhausted      [terminal]
+    executing_tool --(stall)-------> stalled               [terminal]
     awaiting_model --(model error)-> errored               [terminal]
 
 Guarantees:
@@ -14,6 +15,10 @@ Guarantees:
   ``is_error=True``); the loop continues.
 - Model errors are retried at loop level (``model_retries`` additional
   attempts) before the episode ends ``errored``.
+- Stall detection (ISS-025): repeated identical actions, oscillating
+  edits, or mutating actions that change no files stop the episode with
+  reason ``stalled``; ``BudgetSpec.stall_action="warn_then_stop"`` first
+  traces a single ``stall_detected`` warning.
 - No episode ends without a recorded stop reason: every terminal
   transition writes a ``state_change`` trace event carrying
   ``stop_reason``. A run killed halfway (no terminal event) is reported
@@ -33,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from codeagent.chat_template import ChatMessage, parse_tool_calls
 from codeagent.schemas import BudgetSpec, EventKind, StopReason
+from codeagent.stall import StallDetector
 from codeagent.tools import ToolExecutionResult
 from codeagent.trace import TraceReader, TraceWriter
 
@@ -44,10 +50,20 @@ class LoopState(StrEnum):
     executing_tool = "executing_tool"
     submitted = "submitted"
     budget_exhausted = "budget_exhausted"
+    stalled = "stalled"
     errored = "errored"
 
 
-TERMINAL_STATES = frozenset({LoopState.submitted, LoopState.budget_exhausted, LoopState.errored})
+TERMINAL_STATES = frozenset(
+    {
+        LoopState.submitted,
+        LoopState.budget_exhausted,
+        LoopState.stalled,
+        LoopState.errored,
+    }
+)
+
+_MUTATING_TOOLS = frozenset({"edit", "patch"})
 
 
 @dataclass
@@ -118,6 +134,7 @@ class AgentLoop:
         run_id: str,
         model_retries: int = 2,
         clock: Callable[[], float] = time.monotonic,
+        stall_detector: StallDetector | None = None,
     ) -> None:
         if model_retries < 0:
             raise ValueError("model_retries must be >= 0")
@@ -128,6 +145,7 @@ class AgentLoop:
         self.run_id = run_id
         self.model_retries = model_retries
         self.clock = clock
+        self.stall_detector = stall_detector or StallDetector(window=budget.stall_window)
         self.state = LoopState.awaiting_model
         self._step = 0
         self._prompt_tokens = 0
@@ -263,6 +281,23 @@ class AgentLoop:
                 )
                 if name == "submit" and not result.is_error:
                     submitted = True
+                # Stall detection (ISS-025): mutating tools report whether
+                # they changed a file; other tools pass changed=None.
+                changed: bool | None = None
+                if name in _MUTATING_TOOLS:
+                    changed = not result.is_error
+                detection = self.stall_detector.observe(name, arguments, changed=changed)
+                if detection is not None:
+                    if self.budget.stall_action == "warn_then_stop" and detection.should_warn:
+                        self._log(
+                            EventKind.error,
+                            {
+                                "warning": "stall_detected",
+                                "stall_kind": detection.kind.value,
+                                "detail": detection.detail,
+                            },
+                        )
+                    return self._finish(LoopState.stalled, StopReason.stalled)
             if submitted:
                 return self._finish(LoopState.submitted, StopReason.submitted)
             self._transition(LoopState.awaiting_model)

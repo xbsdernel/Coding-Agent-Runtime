@@ -15,7 +15,9 @@ stateDiagram-v2
     awaiting_model --> budget_exhausted: step / wall-clock budget hit
     executing_tool --> budget_exhausted: token / cost / wall-clock budget hit
     awaiting_model --> errored: model retries exhausted
+    executing_tool --> stalled: stall detected (ISS-025)
     submitted --> [*]
+    stalled --> [*]
     budget_exhausted --> [*]
     errored --> [*]
 ```
@@ -28,6 +30,7 @@ stateDiagram-v2
 | `executing_tool` | no | Executing the tool calls from the last model turn. |
 | `submitted` | yes | The `submit` tool succeeded. Stop reason: `submitted`. |
 | `budget_exhausted` | yes | A budget ran out. Stop reason identifies which budget. |
+| `stalled` | yes | Unproductive pattern detected. Stop reason: `stalled`. |
 | `errored` | yes | Model adapter failed after all retries. Stop reason: `errored`. |
 
 ## Transitions and trace events
@@ -55,6 +58,16 @@ Usage `>=` budget exhausts it. Each budget has its own stop reason:
 | Tokens (prompt + completion, cumulative) | `max_tokens` | `budget_tokens` |
 | Wall-clock seconds | `max_wallclock_s` | `budget_wallclock` |
 | Cost (cumulative adapter-reported USD) | `max_cost_usd` | `budget_cost` |
+
+## Stall detection (ISS-025)
+
+`codeagent.stall.StallDetector` watches executed actions and fires on:
+repeated identical actions (`stall_window` times), oscillating
+A,B,A,B edits, or `stall_window` consecutive mutating actions that
+change no files. With `BudgetSpec.stall_action="warn_then_stop"` (the
+default) the loop traces one `stall_detected` warning event — exactly
+once — immediately before the terminal `stalled` stop event; with
+`"stop_immediately"` it stops without the warning.
 
 ## Unfinished episodes
 
