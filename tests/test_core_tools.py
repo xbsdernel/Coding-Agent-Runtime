@@ -19,6 +19,7 @@ from codeagent.tools import (
     CoreToolRegistry,
     EditFormat,
     check_syntax,
+    extract_symbol_outline,
     get_core_tool_definitions,
 )
 
@@ -524,3 +525,99 @@ def test_check_syntax_helper():
     valid, err, line = check_syntax('{"key": val}', "data.json")
     assert not valid
     assert "JSON syntax error at line" in err
+
+
+# ---------------------------------------------------------------------------
+# Tool: outline Tests (ISS-021)
+# ---------------------------------------------------------------------------
+
+_SAMPLE_OUTLINE_CODE = (
+    "import os\n"  # 1
+    "\n"  # 2
+    "def top() -> None:\n"  # 3
+    "    pass\n"  # 4
+    "\n"  # 5
+    "@decorator\n"  # 6
+    "class Widget:\n"  # 7
+    "    def method(self) -> None:\n"  # 8
+    "        pass\n"  # 9
+    "\n"  # 10
+    "    async def fetch(self) -> None:\n"  # 11
+    "        def inner() -> None:\n"  # 12
+    "            pass\n"  # 13
+)
+
+
+def test_outline_extracts_python_symbols_with_ranges():
+    """AST extraction lists functions, classes, methods with 1-based ranges."""
+    symbols = extract_symbol_outline(_SAMPLE_OUTLINE_CODE, "sample.py")
+    by_name = {s.name: s for s in symbols}
+    assert set(by_name) == {"top", "Widget", "method", "fetch", "inner"}
+    assert (by_name["top"].kind, by_name["top"].start_line, by_name["top"].end_line) == (
+        "function",
+        3,
+        4,
+    )
+    # Decorated class starts at the decorator line, not the `class` line.
+    assert by_name["Widget"].kind == "class"
+    assert by_name["Widget"].start_line == 6
+    assert by_name["Widget"].end_line == 13
+    assert by_name["method"].kind == "method"
+    assert (by_name["method"].start_line, by_name["method"].end_line) == (8, 9)
+    assert by_name["fetch"].kind == "method"
+    assert by_name["fetch"].start_line == 11
+    assert by_name["inner"].kind == "function"
+    assert by_name["inner"].indent > by_name["fetch"].indent
+
+
+def test_outline_syntax_error_fallback_and_async():
+    """Unparseable Python falls back to regex, including async defs."""
+    code = "def broken(:\nasync def later() -> None:\n    pass\n"
+    symbols = extract_symbol_outline(code, "broken.py")
+    names = {s.name for s in symbols}
+    assert "broken" in names
+    assert "later" in names
+
+
+def test_outline_generic_language_and_empty():
+    """Non-Python files use the generic extractor; empty code yields none."""
+    symbols = extract_symbol_outline("function run() {}\nclass App {}\n", "app.js")
+    assert {s.name for s in symbols} == {"run", "App"}
+    assert extract_symbol_outline("", "empty.py") == []
+    assert extract_symbol_outline("# only a comment\n", "note.py") == []
+
+
+def test_outline_tool_via_registry(scratch_repo: Path):
+    """Outline tool via registry is smaller than view and lists symbols."""
+    registry = CoreToolRegistry(scratch_repo)
+    outline = registry.execute("outline", {"path": "src/calc.py"})
+    assert not outline.is_error
+    assert "function add (lines 1-2)" in outline.output
+    assert "function sub (lines 4-5)" in outline.output
+    view = registry.execute("view", {"path": "src/calc.py"})
+    assert len(outline.output.encode()) < len(view.output.encode())
+
+
+def test_outline_tool_errors(scratch_repo: Path):
+    """Outline tool errors deterministically on missing/dir/escaping paths."""
+    registry = CoreToolRegistry(scratch_repo)
+    missing = registry.execute("outline", {"path": "nonexistent.py"})
+    assert missing.is_error
+    assert "does not exist" in missing.output
+    directory = registry.execute("outline", {"path": "src"})
+    assert directory.is_error
+    assert "is a directory" in directory.output
+    escaping = registry.execute("outline", {"path": "../../outside.py"})
+    assert escaping.is_error
+    assert "escapes the repository root" in escaping.output
+    empty = registry.execute("outline", {"path": "README.md"})
+    assert not empty.is_error
+    assert "No symbols found" in empty.output
+
+
+def test_outline_respects_byte_cap(scratch_repo: Path):
+    """Outline output goes through the same observation byte cap."""
+    registry = CoreToolRegistry(scratch_repo, max_observation_bytes=20)
+    res = registry.execute("outline", {"path": "src/calc.py"})
+    assert res.truncated
+    assert "[OUTPUT TRUNCATED: observation exceeded byte cap]" in res.output
