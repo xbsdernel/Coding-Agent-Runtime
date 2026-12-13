@@ -31,3 +31,6 @@ htmlcov/
 # Experiment outputs (track selectively)
 runs/
 *.parquet
+
+# Local-only private docs (never upload)
+private-docs/
