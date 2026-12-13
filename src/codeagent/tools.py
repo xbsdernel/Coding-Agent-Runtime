@@ -32,11 +32,139 @@ from codeagent.runner import run_with_timeout
 __all__ = [
     "CoreToolRegistry",
     "EditFormat",
+    "SymbolOutline",
     "ToolExecutionResult",
     "check_syntax",
+    "extract_symbol_outline",
     "get_core_tool_definitions",
     "is_ripgrep_available",
 ]
+
+
+class SymbolOutline(BaseModel):
+    """Extracted code symbol with line range and nesting hierarchy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Name of the function, class, or method.")
+    kind: str = Field(description="'class', 'function', or 'method'.")
+    start_line: int = Field(description="1-based starting line number.")
+    end_line: int = Field(description="1-based ending line number.")
+    indent: int = Field(default=0, description="Nesting level / indentation depth.")
+
+
+def extract_symbol_outline(code: str, filename: str = "<string>") -> list[SymbolOutline]:
+    """Extract classes, functions, and methods with line ranges from source code."""
+    ext = Path(filename).suffix.lower()
+    symbols: list[SymbolOutline] = []
+
+    if ext in (".py", ".pyw") or filename == "<string>":
+        try:
+            tree = ast.parse(code, filename=filename)
+        except SyntaxError:
+            # Fall back to regex-based extraction if syntax has error
+            return _extract_python_symbols_regex(code)
+
+        def _traverse(node: ast.AST, parent_kind: str | None = None, depth: int = 0) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.ClassDef):
+                    start = min(
+                        [child.lineno] + [d.lineno for d in getattr(child, "decorator_list", [])]
+                    )
+                    end = getattr(child, "end_lineno", start) or start
+                    symbols.append(
+                        SymbolOutline(
+                            name=child.name,
+                            kind="class",
+                            start_line=start,
+                            end_line=end,
+                            indent=depth,
+                        )
+                    )
+                    _traverse(child, parent_kind="class", depth=depth + 1)
+                elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    start = min(
+                        [child.lineno] + [d.lineno for d in getattr(child, "decorator_list", [])]
+                    )
+                    end = getattr(child, "end_lineno", start) or start
+                    kind = "method" if parent_kind == "class" else "function"
+                    symbols.append(
+                        SymbolOutline(
+                            name=child.name,
+                            kind=kind,
+                            start_line=start,
+                            end_line=end,
+                            indent=depth,
+                        )
+                    )
+                    _traverse(child, parent_kind=kind, depth=depth + 1)
+
+        _traverse(tree)
+        return symbols
+
+    # Generic regex fallback for other languages (e.g. JS/TS, C/C++, etc.)
+    return _extract_generic_symbols_regex(code)
+
+
+def _extract_python_symbols_regex(code: str) -> list[SymbolOutline]:
+    """Fallback regex extractor for Python files when AST cannot parse."""
+    symbols: list[SymbolOutline] = []
+    lines = code.splitlines()
+    total = len(lines)
+    pattern = re.compile(r"^(\s*)((?:async\s+def)|def|class)\s+([a-zA-Z_][a-zA-Z0-9_]*)")
+
+    for idx, line in enumerate(lines, start=1):
+        m = pattern.match(line)
+        if m:
+            indent_spaces = len(m.group(1))
+            kind_str = m.group(2)
+            name = m.group(3)
+            depth = indent_spaces // 4
+            kind = "class" if kind_str == "class" else ("method" if depth > 0 else "function")
+            # Estimate end line by next line with equal or smaller indent
+            end_line = total
+            for next_idx in range(idx, total):
+                next_line = lines[next_idx]
+                if next_line.strip() and not next_line.strip().startswith("#"):
+                    next_indent = len(next_line) - len(next_line.lstrip())
+                    if next_indent <= indent_spaces:
+                        end_line = next_idx
+                        break
+            symbols.append(
+                SymbolOutline(
+                    name=name,
+                    kind=kind,
+                    start_line=idx,
+                    end_line=end_line,
+                    indent=depth,
+                )
+            )
+    return symbols
+
+
+def _extract_generic_symbols_regex(code: str) -> list[SymbolOutline]:
+    """Basic regex extractor for non-Python source code."""
+    symbols: list[SymbolOutline] = []
+    lines = code.splitlines()
+    pattern = re.compile(
+        r"^(\s*)(?:function|class|def|interface|struct)\s+([a-zA-Z_][a-zA-Z0-9_]*)"
+    )
+    for idx, line in enumerate(lines, start=1):
+        m = pattern.match(line)
+        if m:
+            indent_spaces = len(m.group(1))
+            name = m.group(2)
+            depth = indent_spaces // 2
+            symbols.append(
+                SymbolOutline(
+                    name=name,
+                    kind="symbol",
+                    start_line=idx,
+                    end_line=idx,
+                    indent=depth,
+                )
+            )
+    return symbols
 
 
 def check_syntax(code: str, filename: str = "<string>") -> tuple[bool, str | None, int | None]:
@@ -236,6 +364,23 @@ PATCH_TOOL_DEF = ToolDefinition(
 )
 
 
+OUTLINE_TOOL_DEF = ToolDefinition(
+    name="outline",
+    description=(
+        "Show a file's functions, classes, and methods with their line ranges.\n"
+        "Usage example:\n"
+        '{"path": "src/codeagent/tools.py"}'
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Relative path to file."},
+        },
+        "required": ["path"],
+    },
+)
+
+
 def get_core_tool_definitions(
     edit_format: EditFormat | str = EditFormat.SEARCH_REPLACE,
 ) -> dict[str, ToolDefinition]:
@@ -253,6 +398,7 @@ def get_core_tool_definitions(
         "run": RUN_TOOL_DEF,
         "submit": SUBMIT_TOOL_DEF,
         "patch": PATCH_TOOL_DEF,
+        "outline": OUTLINE_TOOL_DEF,
     }
 
 
@@ -328,6 +474,8 @@ class CoreToolRegistry:
                 return self.submit(**arguments)
             if tool_name == "patch":
                 return self.patch(**arguments)
+            if tool_name == "outline":
+                return self.outline(**arguments)
             return self._cap_output(f"Error: Unknown tool '{tool_name}'", is_error=True)
         except TypeError as e:
             return self._cap_output(
@@ -386,6 +534,40 @@ class CoreToolRegistry:
             formatted.append(f"{idx:4d} | {line}")
 
         return self._cap_output("".join(formatted))
+
+    # -----------------------------------------------------------------------
+    # Tool: outline
+    # -----------------------------------------------------------------------
+
+    def outline(self, path: str) -> ToolExecutionResult:
+        """Show a file's functions and classes with line ranges."""
+        try:
+            resolved = self._resolve_safe_path(path)
+        except ValueError as err:
+            return self._cap_output(f"Error: {err}", is_error=True)
+
+        if not resolved.exists():
+            return self._cap_output(f"Error: File '{path}' does not exist", is_error=True)
+        if resolved.is_dir():
+            return self._cap_output(f"Error: '{path}' is a directory, not a file", is_error=True)
+
+        try:
+            content = resolved.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            return self._cap_output(f"Error reading file '{path}': {e}", is_error=True)
+
+        symbols = extract_symbol_outline(content, filename=resolved.name)
+        if not symbols:
+            return self._cap_output(f"No symbols found in '{path}'")
+
+        formatted_lines = [f"Symbol outline for '{path}':"]
+        for sym in symbols:
+            indent = "  " * sym.indent
+            formatted_lines.append(
+                f"{indent}- {sym.kind} {sym.name} (lines {sym.start_line}-{sym.end_line})"
+            )
+
+        return self._cap_output("\n".join(formatted_lines))
 
     # -----------------------------------------------------------------------
     # Tool: search

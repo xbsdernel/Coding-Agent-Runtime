@@ -70,8 +70,10 @@ from codeagent.tool_parser import (
 from codeagent.tools import (
     CoreToolRegistry,
     EditFormat,
+    SymbolOutline,
     ToolExecutionResult,
     check_syntax,
+    extract_symbol_outline,
     get_core_tool_definitions,
     is_ripgrep_available,
 )
@@ -108,6 +110,7 @@ __all__ = [
     "SplitManifest",
     "SplitName",
     "StopReason",
+    "SymbolOutline",
     "TASK_CALC",
     "TASK_FORMATTER",
     "TASK_GRAPH",
@@ -124,6 +127,7 @@ __all__ = [
     "build_task_image",
     "check_prefix_stability",
     "check_syntax",
+    "extract_symbol_outline",
     "generate_task_images_report",
     "get_core_tool_definitions",
     "get_cutoff_for_model",
