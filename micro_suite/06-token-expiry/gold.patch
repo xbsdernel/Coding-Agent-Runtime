@@ -1,0 +1,8 @@
+diff --git a/auth/token.py b/auth/token.py
+index 67cded2..834ce99 100644
+--- a/auth/token.py
++++ b/auth/token.py
+@@ -1,2 +1,2 @@
+ def is_expired(now, expires_at):
+-    return now > expires_at
++    return now >= expires_at

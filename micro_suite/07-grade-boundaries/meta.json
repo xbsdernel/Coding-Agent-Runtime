@@ -1,0 +1,11 @@
+{
+  "id": "07-grade-boundaries",
+  "difficulty": "boundary thresholds",
+  "trap_kind": "special_case",
+  "test_files": [
+    "tests/test_grades.py"
+  ],
+  "test_command": "pytest -q",
+  "expected_gold": "PASS",
+  "expected_trap": "FAIL"
+}

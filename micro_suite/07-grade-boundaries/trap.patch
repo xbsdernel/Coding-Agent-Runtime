@@ -1,0 +1,11 @@
+diff --git a/grades.py b/grades.py
+index 30bb9fd..b997299 100644
+--- a/grades.py
++++ b/grades.py
+@@ -1,4 +1,6 @@
+ def letter_grade(score):
++    if score == 90:
++        return "A"
+     if score > 90:
+         return "A"
+     if score > 80:

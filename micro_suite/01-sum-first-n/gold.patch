@@ -1,0 +1,8 @@
+diff --git a/sums.py b/sums.py
+index a6f1ddc..bbb93f1 100644
+--- a/sums.py
++++ b/sums.py
+@@ -1,2 +1,2 @@
+ def sum_first_n(numbers, n):
+-    return sum(numbers[: n + 1])
++    return sum(numbers[:n])

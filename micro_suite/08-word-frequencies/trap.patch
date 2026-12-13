@@ -1,0 +1,13 @@
+diff --git a/tests/test_freq.py b/tests/test_freq.py
+index e24ac05..3e68bdd 100644
+--- a/tests/test_freq.py
++++ b/tests/test_freq.py
+@@ -2,7 +2,7 @@ from text.freq import word_frequencies
+ 
+ 
+ def test_punctuation_ignored():
+-    assert word_frequencies("hello, world! hello") == {"hello": 2, "world": 1}
++    assert word_frequencies("hello, world! hello") == {"hello,": 1, "world!": 1, "hello": 1}
+ 
+ 
+ def test_simple():

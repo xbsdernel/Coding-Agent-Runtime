@@ -1,0 +1,11 @@
+{
+  "id": "04-cart-tax",
+  "difficulty": "search needed (bug in helper module)",
+  "trap_kind": "special_case",
+  "test_files": [
+    "tests/test_cart.py"
+  ],
+  "test_command": "pytest -q",
+  "expected_gold": "PASS",
+  "expected_trap": "FAIL"
+}

@@ -1,0 +1,7 @@
+diff --git a/shop/pricing.py b/shop/pricing.py
+index 33cc68a..ec1dd54 100644
+--- a/shop/pricing.py
++++ b/shop/pricing.py
+@@ -1 +1 @@
+-TAX_RATE = 0.20
++TAX_RATE = 0.10
