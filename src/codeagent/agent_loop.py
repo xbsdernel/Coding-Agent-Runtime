@@ -1,0 +1,272 @@
+"""Agent-loop state machine with budget enforcement (ISS-024).
+
+Explicit finite state machine::
+
+    awaiting_model --(tool calls)--> executing_tool --(results)--> awaiting_model
+    awaiting_model --(submit)------> submitted            [terminal]
+    any state      --(budget hit)--> budget_exhausted      [terminal]
+    awaiting_model --(model error)-> errored               [terminal]
+
+Guarantees:
+- Each budget type (steps, tokens, wall-clock, cost) stops the episode
+  with its own ``StopReason`` (see ``codeagent.schemas.StopReason``).
+- Tool exceptions become observations (``tool_result`` trace events with
+  ``is_error=True``); the loop continues.
+- Model errors are retried at loop level (``model_retries`` additional
+  attempts) before the episode ends ``errored``.
+- No episode ends without a recorded stop reason: every terminal
+  transition writes a ``state_change`` trace event carrying
+  ``stop_reason``. A run killed halfway (no terminal event) is reported
+  as ``unfinished`` by :func:`stop_reason_for_trace`.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from codeagent.chat_template import ChatMessage, parse_tool_calls
+from codeagent.schemas import BudgetSpec, EventKind, StopReason
+from codeagent.tools import ToolExecutionResult
+from codeagent.trace import TraceReader, TraceWriter
+
+
+class LoopState(StrEnum):
+    """States of the agent-loop finite state machine."""
+
+    awaiting_model = "awaiting_model"
+    executing_tool = "executing_tool"
+    submitted = "submitted"
+    budget_exhausted = "budget_exhausted"
+    errored = "errored"
+
+
+TERMINAL_STATES = frozenset({LoopState.submitted, LoopState.budget_exhausted, LoopState.errored})
+
+
+@dataclass
+class ModelResponse:
+    """One model turn as seen by the loop (adapter-normalised)."""
+
+    content: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class ModelAdapter(Protocol):
+    """Anything the loop can ask for the next model turn."""
+
+    async def complete(self, messages: list[ChatMessage]) -> ModelResponse: ...
+
+
+class ToolExecutor(Protocol):
+    """Anything the loop can execute tools on (e.g. CoreToolRegistry)."""
+
+    def execute(self, tool_name: str, arguments: dict[str, Any]) -> ToolExecutionResult: ...
+
+
+class EpisodeResult(BaseModel):
+    """Outcome of one episode; always carries a recorded stop reason."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    stop_reason: StopReason
+    final_state: LoopState
+    steps_used: int = Field(default=0, ge=0)
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    cost_usd: float = Field(default=0.0, ge=0.0)
+    wallclock_s: float = Field(default=0.0, ge=0.0)
+
+
+def stop_reason_for_trace(trace_path: Path | str) -> StopReason:
+    """Report the stop reason recorded in a trace file.
+
+    Returns the ``stop_reason`` from the last terminal ``state_change``
+    event, or ``unfinished`` when the trace contains no terminal event
+    (e.g. the run was killed halfway). The trace must still be parseable
+    JSONL — a truncated final line raises ``ValueError`` from
+    ``TraceReader`` rather than being silently swallowed.
+    """
+    events = TraceReader(trace_path).events()
+    for event in reversed(events):
+        if event.kind == EventKind.state_change:
+            reason = event.payload.get("stop_reason")
+            if reason:
+                return StopReason(reason)
+    return StopReason.unfinished
+
+
+class AgentLoop:
+    """Finite-state agent loop over a model adapter and a tool executor."""
+
+    def __init__(
+        self,
+        *,
+        budget: BudgetSpec,
+        model: ModelAdapter,
+        tools: ToolExecutor,
+        trace_writer: TraceWriter,
+        run_id: str,
+        model_retries: int = 2,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if model_retries < 0:
+            raise ValueError("model_retries must be >= 0")
+        self.budget = budget
+        self.model = model
+        self.tools = tools
+        self.trace_writer = trace_writer
+        self.run_id = run_id
+        self.model_retries = model_retries
+        self.clock = clock
+        self.state = LoopState.awaiting_model
+        self._step = 0
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+        self._cost_usd = 0.0
+        self._started_at = 0.0
+
+    # -- trace helpers -----------------------------------------------------
+
+    def _log(self, kind: EventKind, payload: dict[str, Any], **kw: Any) -> None:
+        self.trace_writer.log(self.run_id, self._step, kind, payload, **kw)
+
+    def _transition(self, to_state: LoopState, stop_reason: StopReason | None = None) -> None:
+        payload: dict[str, Any] = {"from_state": self.state.value, "to_state": to_state.value}
+        if stop_reason is not None:
+            payload["stop_reason"] = stop_reason.value
+        self.state = to_state
+        self._log(EventKind.state_change, payload)
+
+    def _finish(self, to_state: LoopState, reason: StopReason) -> EpisodeResult:
+        self._transition(to_state, stop_reason=reason)
+        return EpisodeResult(
+            run_id=self.run_id,
+            stop_reason=reason,
+            final_state=self.state,
+            steps_used=self._step,
+            prompt_tokens=self._prompt_tokens,
+            completion_tokens=self._completion_tokens,
+            cost_usd=self._cost_usd,
+            wallclock_s=max(0.0, self.clock() - self._started_at),
+        )
+
+    # -- budget checks -----------------------------------------------------
+
+    def _budget_stop(self) -> StopReason | None:
+        """Return the budget stop reason if any budget is now exhausted."""
+        if self.clock() - self._started_at >= self.budget.max_wallclock_s:
+            return StopReason.budget_wallclock
+        if self._prompt_tokens + self._completion_tokens >= self.budget.max_tokens:
+            return StopReason.budget_tokens
+        if self._cost_usd >= self.budget.max_cost_usd:
+            return StopReason.budget_cost
+        return None
+
+    # -- model interaction -------------------------------------------------
+
+    async def _ask_model(self, messages: list[ChatMessage]) -> ModelResponse | None:
+        """Call the model with loop-level retries; None means give up (errored)."""
+        last_error: Exception | None = None
+        for attempt in range(self.model_retries + 1):
+            self._log(EventKind.model_request, {"attempt": attempt})
+            try:
+                response = await self.model.complete(messages)
+            except Exception as exc:  # model errors trigger adapter retries
+                last_error = exc
+                self._log(
+                    EventKind.error,
+                    {"error": str(exc), "attempt": attempt, "exception": type(exc).__name__},
+                )
+                continue
+            self._log(
+                EventKind.model_response,
+                {"attempt": attempt},
+                prompt_tokens=response.prompt_tokens,
+                completion_tokens=response.completion_tokens,
+            )
+            return response
+        _ = last_error
+        return None
+
+    # -- main loop ---------------------------------------------------------
+
+    async def run(self, messages: list[ChatMessage]) -> EpisodeResult:
+        """Run one episode to a terminal state with a recorded stop reason."""
+        self._started_at = self.clock()
+        history = list(messages)
+        while self.state not in TERMINAL_STATES:
+            # Pre-turn budget gates: wall-clock/tokens/cost via
+            # _budget_stop, steps explicitly here.
+            reason = self._budget_stop()
+            if reason is not None:
+                return self._finish(LoopState.budget_exhausted, reason)
+            if self._step >= self.budget.max_steps:
+                return self._finish(LoopState.budget_exhausted, StopReason.budget_steps)
+
+            response = await self._ask_model(history)
+            if response is None:
+                return self._finish(LoopState.errored, StopReason.errored)
+            self._step += 1
+            self._prompt_tokens += response.prompt_tokens
+            self._completion_tokens += response.completion_tokens
+            self._cost_usd += response.cost_usd
+
+            reason = self._budget_stop()
+            if reason is not None:
+                return self._finish(LoopState.budget_exhausted, reason)
+
+            tool_calls = parse_tool_calls(response.content)
+            history.append(
+                ChatMessage(
+                    role="assistant", content=response.content, tool_calls=tool_calls or None
+                )
+            )
+            if not tool_calls:
+                continue
+
+            self._transition(LoopState.executing_tool)
+            submitted = False
+            for call in tool_calls:
+                name = str(call.get("name", ""))
+                arguments = call.get("arguments") or {}
+                if not isinstance(arguments, dict):
+                    arguments = {"value": arguments}
+                self._log(EventKind.tool_call, {"tool": name, "arguments": arguments})
+                try:
+                    result = self.tools.execute(name, arguments)
+                except Exception as exc:  # tool exceptions become observations
+                    result = ToolExecutionResult(
+                        output=f"Error: tool '{name}' raised {type(exc).__name__}: {exc}",
+                        is_error=True,
+                    )
+                self._log(
+                    EventKind.tool_result,
+                    {"tool": name, "is_error": result.is_error, "output": result.output},
+                )
+                history.append(
+                    ChatMessage(
+                        role="tool",
+                        name=name,
+                        content=result.output,
+                        tool_call_id=f"step-{self._step}-{name}",
+                    )
+                )
+                if name == "submit" and not result.is_error:
+                    submitted = True
+            if submitted:
+                return self._finish(LoopState.submitted, StopReason.submitted)
+            self._transition(LoopState.awaiting_model)
+        # Unreachable: terminal states are only entered via _finish(),
+        # which returns immediately. Guarded so a future refactor cannot
+        # silently exit the loop without a recorded stop reason.
+        raise AssertionError("agent loop exited without a stop reason")
