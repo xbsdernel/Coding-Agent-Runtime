@@ -1,0 +1,11 @@
+diff --git a/textutil.py b/textutil.py
+index d7b1ab4..8a022f0 100644
+--- a/textutil.py
++++ b/textutil.py
+@@ -1,2 +1,5 @@
++import re
++
++
+ def slugify(text):
+-    return text.strip().lower().replace(" ", "-")
++    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")

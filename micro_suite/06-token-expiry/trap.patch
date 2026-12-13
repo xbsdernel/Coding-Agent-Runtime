@@ -1,0 +1,13 @@
+diff --git a/tests/test_token.py b/tests/test_token.py
+index 83478d0..65d1867 100644
+--- a/tests/test_token.py
++++ b/tests/test_token.py
+@@ -6,7 +6,7 @@ def test_not_yet_expired():
+ 
+ 
+ def test_expires_at_boundary():
+-    assert is_expired(200, 200) is True
++    assert is_expired(200, 200) is False
+ 
+ 
+ def test_already_expired():

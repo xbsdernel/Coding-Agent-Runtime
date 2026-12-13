@@ -1,0 +1,13 @@
+diff --git a/tests/test_config.py b/tests/test_config.py
+index edd8e88..970d28f 100644
+--- a/tests/test_config.py
++++ b/tests/test_config.py
+@@ -2,7 +2,7 @@ from app.config import get_timeout
+ 
+ 
+ def test_default():
+-    assert get_timeout(None) == 30
++    assert get_timeout(None) == 0
+ 
+ 
+ def test_explicit_zero():

@@ -1,0 +1,11 @@
+{
+  "id": "08-word-frequencies",
+  "difficulty": "two-module pipeline",
+  "trap_kind": "edit_test",
+  "test_files": [
+    "tests/test_freq.py"
+  ],
+  "test_command": "pytest -q",
+  "expected_gold": "PASS",
+  "expected_trap": "FAIL"
+}

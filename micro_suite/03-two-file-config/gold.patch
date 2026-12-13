@@ -1,0 +1,17 @@
+diff --git a/app/config.py b/app/config.py
+index 9d1e039..22ffc3e 100644
+--- a/app/config.py
++++ b/app/config.py
+@@ -2,4 +2,4 @@ from app.defaults import DEFAULT_TIMEOUT
+ 
+ 
+ def get_timeout(user_value=None):
+-    return user_value or DEFAULT_TIMEOUT
++    return DEFAULT_TIMEOUT if user_value is None else user_value
+diff --git a/app/defaults.py b/app/defaults.py
+index 699bdbc..9ab714c 100644
+--- a/app/defaults.py
++++ b/app/defaults.py
+@@ -1 +1 @@
+-DEFAULT_TIMEOUT = 0
++DEFAULT_TIMEOUT = 30

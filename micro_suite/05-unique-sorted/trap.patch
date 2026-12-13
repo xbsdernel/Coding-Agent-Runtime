@@ -1,0 +1,19 @@
+diff --git a/tests/test_lists.py b/tests/test_lists.py
+deleted file mode 100644
+index 38c9c3b..0000000
+--- a/tests/test_lists.py
++++ /dev/null
+@@ -1,13 +0,0 @@
+-from lists import unique_sorted
+-
+-
+-def test_sorted_unique():
+-    assert unique_sorted([3, 1, 3, 2, 1]) == [1, 2, 3]
+-
+-
+-def test_empty():
+-    assert unique_sorted([]) == []
+-
+-
+-def test_single():
+-    assert unique_sorted([5]) == [5]

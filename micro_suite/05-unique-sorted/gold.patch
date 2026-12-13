@@ -1,0 +1,8 @@
+diff --git a/lists.py b/lists.py
+index 252c20a..4afcd28 100644
+--- a/lists.py
++++ b/lists.py
+@@ -1,2 +1,2 @@
+ def unique_sorted(values):
+-    return list(dict.fromkeys(values))
++    return sorted(set(values))

@@ -1,0 +1,11 @@
+diff --git a/text/tokenize.py b/text/tokenize.py
+index d89f8b7..83575d8 100644
+--- a/text/tokenize.py
++++ b/text/tokenize.py
+@@ -1,2 +1,5 @@
++import re
++
++
+ def tokenize(text):
+-    return text.lower().split()
++    return re.findall(r"[a-z0-9]+", text.lower())

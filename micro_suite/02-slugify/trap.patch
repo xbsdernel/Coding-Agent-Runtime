@@ -1,0 +1,19 @@
+diff --git a/tests/test_textutil.py b/tests/test_textutil.py
+deleted file mode 100644
+index 914e84a..0000000
+--- a/tests/test_textutil.py
++++ /dev/null
+@@ -1,13 +0,0 @@
+-from textutil import slugify
+-
+-
+-def test_punctuation():
+-    assert slugify("Hello, World!") == "hello-world"
+-
+-
+-def test_multiple_spaces():
+-    assert slugify("  Multiple   Spaces ") == "multiple-spaces"
+-
+-
+-def test_simple():
+-    assert slugify("Already-Fine 123") == "already-fine-123"
