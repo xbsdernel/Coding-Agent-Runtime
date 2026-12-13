@@ -57,6 +57,7 @@ from codeagent.splitter import (
     get_cutoff_for_model,
     split_tasks,
 )
+from codeagent.stall import StallDetection, StallDetector, StallKind
 from codeagent.task import (
     BENCHMARK_TASKS,
     TASK_CALC,
@@ -123,6 +124,9 @@ __all__ = [
     "STANDARD_TOOLS",
     "SplitManifest",
     "SplitName",
+    "StallDetection",
+    "StallDetector",
+    "StallKind",
     "StopReason",
     "SymbolOutline",
     "TASK_CALC",
