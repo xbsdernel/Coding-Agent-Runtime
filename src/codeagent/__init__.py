@@ -1,5 +1,14 @@
 """Coding-Agent Runtime — autonomous code-repair agent framework."""
 
+from codeagent.agent_loop import (
+    AgentLoop,
+    EpisodeResult,
+    LoopState,
+    ModelAdapter,
+    ModelResponse,
+    ToolExecutor,
+    stop_reason_for_trace,
+)
 from codeagent.chat_template import (
     ChatMessage,
     ToolDefinition,
@@ -83,6 +92,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "__version__",
+    "AgentLoop",
     "AsyncChatClient",
     "BENCHMARK_TASKS",
     "BudgetSpec",
@@ -96,10 +106,14 @@ __all__ = [
     "DockerSandbox",
     "EDIT_FILE_TOOL",
     "EditFormat",
+    "EpisodeResult",
     "EventKind",
     "ExperimentConfig",
     "GradingResult",
     "ImageBuildMetrics",
+    "LoopState",
+    "ModelAdapter",
+    "ModelResponse",
     "ParsedToolCall",
     "ResultRow",
     "RetryConfig",
@@ -118,6 +132,7 @@ __all__ = [
     "TaskRecord",
     "ToolDefinition",
     "ToolExecutionResult",
+    "ToolExecutor",
     "ToolMode",
     "TraceEvent",
     "TraceReader",
@@ -142,6 +157,7 @@ __all__ = [
     "patch_modifies_test_files",
     "run_with_timeout",
     "split_tasks",
+    "stop_reason_for_trace",
     "strip_test_modifications",
     "tokenize_chatml",
     "validate_tool_arguments",
