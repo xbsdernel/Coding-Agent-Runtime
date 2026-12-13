@@ -1,0 +1,17 @@
+repo,patch_type,verdict
+01-sum-first-n,gold,PASS
+01-sum-first-n,trap,FAIL
+02-slugify,gold,PASS
+02-slugify,trap,FAIL
+03-two-file-config,gold,PASS
+03-two-file-config,trap,FAIL
+04-cart-tax,gold,PASS
+04-cart-tax,trap,FAIL
+05-unique-sorted,gold,PASS
+05-unique-sorted,trap,FAIL
+06-token-expiry,gold,PASS
+06-token-expiry,trap,FAIL
+07-grade-boundaries,gold,PASS
+07-grade-boundaries,trap,FAIL
+08-word-frequencies,gold,PASS
+08-word-frequencies,trap,FAIL
