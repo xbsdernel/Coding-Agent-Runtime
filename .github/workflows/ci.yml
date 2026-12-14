@@ -47,3 +47,30 @@ jobs:
       - name: Run Fast Unit Tests
         run: |
           pytest -v -m "not slow and not docker and not gpu" --durations=10
+
+  eval-gate:
+    name: Evaluation Gates (Golden Replay & Micro-Suite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Golden-trace replay gate
+        run: |
+          pytest -q tests/test_golden_replay.py -p no:cacheprovider
+
+      - name: Micro-suite gold/trap grading gate
+        run: |
+          python scripts/grade_micro_suite.py --suite-dir micro_suite --output reports/micro_suite_results.csv --stats-output reports/micro_suite_stats.json
