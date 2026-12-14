@@ -75,15 +75,20 @@ class RecordingModel:
 
     async def complete(self, messages: list[ChatMessage]) -> ModelResponse:
         response = await self._model.complete(messages)
-        payload = asdict(response)
-        self.cassette.entries.append(
-            CassetteEntry(
-                step=len(self.cassette.entries),
-                payload=payload,
-                content_hash=content_hash(stable_json(payload)),
-            )
-        )
+        record_response(self.cassette, response)
         return response
+
+
+def record_response(cassette: Cassette, response: ModelResponse) -> CassetteEntry:
+    """Append one response to ``cassette`` with a content hash."""
+    payload = asdict(response)
+    entry = CassetteEntry(
+        step=len(cassette.entries),
+        payload=payload,
+        content_hash=content_hash(stable_json(payload)),
+    )
+    cassette.entries.append(entry)
+    return entry
 
 
 class ReplayModel:
