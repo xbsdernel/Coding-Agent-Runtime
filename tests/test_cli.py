@@ -274,3 +274,133 @@ class TestCLI:
 
     def test_is_dirty_non_git_directory(self, tmp_path: Path):
         assert _is_dirty(tmp_path) is False
+
+    def test_run_appends_result_row(self, tmp_path: Path):
+        trace = tmp_path / "run.jsonl"
+        db = tmp_path / "results.duckdb"
+
+        class FakeAdapter:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def complete(self, messages):
+                return ModelResponse(
+                    content=(
+                        '<tool_call>\n{"name": "submit", '
+                        '"arguments": {"message": "done"}}\n</tool_call>'
+                    ),
+                    prompt_tokens=5,
+                    completion_tokens=2,
+                    cached_tokens=3,
+                )
+
+        with patch("codeagent.cli.HttpModelAdapter", FakeAdapter):
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--prompt",
+                    "fix",
+                    "--workspace",
+                    str(tmp_path),
+                    "--trace",
+                    str(trace),
+                    "--execution",
+                    "host",
+                    "--results-db",
+                    str(db),
+                    "--task-id",
+                    "01-sum-first-n",
+                    "--arm",
+                    "gold",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert "ResultRow appended" in result.output
+        from codeagent.store import ResultStore
+
+        with ResultStore(db) as store:
+            rows = store.rows()
+            assert len(rows) == 1
+            assert rows[0].task_id == "01-sum-first-n"
+            assert rows[0].arm == "gold"
+            assert rows[0].outcome == "pass"
+            assert rows[0].prompt_tokens == 5
+            assert rows[0].cached_tokens == 3
+            assert rows[0].completion_tokens == 2
+
+    def test_replay_appends_result_row(self, tmp_path: Path):
+        cassette = Cassette(run_id="recorded")
+        record_response(
+            cassette,
+            ModelResponse(
+                content=(
+                    '<tool_call>\n{"name": "submit", '
+                    '"arguments": {"message": "done"}}\n</tool_call>'
+                ),
+                prompt_tokens=3,
+                completion_tokens=1,
+            ),
+        )
+        cassette_path = tmp_path / "cassette.json"
+        cassette.save(cassette_path)
+        db = tmp_path / "results.duckdb"
+        result = CliRunner().invoke(
+            main,
+            [
+                "replay",
+                "--cassette",
+                str(cassette_path),
+                "--workspace",
+                str(tmp_path),
+                "--trace",
+                str(tmp_path / "replay.jsonl"),
+                "--results-db",
+                str(db),
+                "--task-id",
+                "replay-task",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        from codeagent.store import ResultStore
+
+        with ResultStore(db) as store:
+            rows = store.rows()
+            assert len(rows) == 1
+            assert rows[0].task_id == "replay-task"
+            assert rows[0].outcome == "pass"
+
+    def test_run_errored_episode_still_appends_row(self, tmp_path: Path):
+        class FailingAdapter:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def complete(self, messages):
+                raise OSError("server down")
+
+        db = tmp_path / "results.duckdb"
+        with patch("codeagent.cli.HttpModelAdapter", FailingAdapter):
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--prompt",
+                    "fix",
+                    "--workspace",
+                    str(tmp_path),
+                    "--trace",
+                    str(tmp_path / "t.jsonl"),
+                    "--execution",
+                    "host",
+                    "--results-db",
+                    str(db),
+                ],
+            )
+        assert result.exit_code == 1
+        from codeagent.store import ResultStore
+
+        with ResultStore(db) as store:
+            rows = store.rows()
+            assert len(rows) == 1
+            assert rows[0].outcome == "error"
+            assert rows[0].stop_reason.value == "errored"

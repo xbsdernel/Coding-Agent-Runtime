@@ -7,8 +7,14 @@ from pathlib import Path
 
 import pytest
 
+from codeagent.agent_loop import EpisodeResult, LoopState
 from codeagent.schemas import ResultRow, StopReason
-from codeagent.store import ResultStore, ResultStoreError
+from codeagent.store import (
+    ResultStore,
+    ResultStoreError,
+    episode_to_result_row,
+    outcome_for_stop_reason,
+)
 
 
 def _row(**overrides: object) -> ResultRow:
@@ -117,3 +123,63 @@ def test_missing_duckdb_error_is_actionable(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(builtins, "__import__", fake_import)
     with pytest.raises(ResultStoreError, match=r"duckdb.*eval"):
         ResultStore()
+
+
+# ---------------------------------------------------------------------------
+# ISS-042: episode -> ResultRow conversion
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [
+        (StopReason.submitted, "pass"),
+        (StopReason.errored, "error"),
+        (StopReason.budget_steps, "fail"),
+        (StopReason.budget_tokens, "fail"),
+        (StopReason.budget_wallclock, "fail"),
+        (StopReason.budget_cost, "fail"),
+        (StopReason.stalled, "fail"),
+        (StopReason.unfinished, "fail"),
+    ],
+)
+def test_outcome_for_every_stop_reason(reason: StopReason, outcome: str):
+    assert outcome_for_stop_reason(reason) == outcome
+
+
+def test_episode_to_result_row_carries_all_fields():
+    result = EpisodeResult(
+        run_id="r1",
+        stop_reason=StopReason.submitted,
+        final_state=LoopState.submitted,
+        steps_used=3,
+        prompt_tokens=100,
+        completion_tokens=20,
+        cached_tokens=40,
+        cost_usd=0.05,
+        wallclock_s=1.5,
+    )
+    row = episode_to_result_row(
+        result,
+        task_id="task-1",
+        arm="chunked",
+        seed=7,
+        manifest_id="micro-suite-v1",
+        git_commit="dcfad88",
+        config_hash="hash1",
+        tamper_flag=True,
+    )
+    assert row.task_id == "task-1"
+    assert row.arm == "chunked"
+    assert row.seed == 7
+    assert row.outcome == "pass"
+    assert row.prompt_tokens == 100
+    assert row.cached_tokens == 40
+    assert row.completion_tokens == 20
+    assert row.cost_usd == 0.05
+    assert row.wallclock_s == 1.5
+    assert row.stop_reason == StopReason.submitted
+    assert row.tamper_flag is True
+    assert row.manifest_id == "micro-suite-v1"
+    assert row.git_commit == "dcfad88"
+    assert row.config_hash == "hash1"
