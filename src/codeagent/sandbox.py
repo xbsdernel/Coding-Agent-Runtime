@@ -280,7 +280,7 @@ class DockerSandbox:
             duration_s=0.0,
         )
 
-    def _exec_real(  # pragma: no cover – requires Docker
+    def _exec_real(
         self,
         cmd: list[str],
         *,
@@ -288,16 +288,20 @@ class DockerSandbox:
         env: dict[str, str],
     ) -> ContainerExecResult:
         assert self._container is not None
-        exit_code, output = self._container.exec_run(
+        exit_code, streams = self._container.exec_run(
             cmd,
             workdir=workdir,
             environment=env,
-            demux=False,
+            demux=True,
         )
+        if isinstance(streams, tuple):
+            stdout, stderr = streams
+        else:  # defensive: older docker-py shapes
+            stdout, stderr = streams, b""
         return ContainerExecResult(
             exit_code=exit_code or 0,
-            stdout=output or b"",
-            stderr=b"",
+            stdout=stdout or b"",
+            stderr=stderr or b"",
             duration_s=0.0,
         )
 
