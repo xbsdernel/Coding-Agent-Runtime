@@ -104,6 +104,40 @@ def test_executor_respects_explicit_user(monkeypatch: Any, tmp_path: Any):
     assert captured["config"].user == "agent"
 
 
+def test_executor_remounts_when_workspace_changes(monkeypatch: Any, tmp_path: Any):
+    import codeagent.execution as execution
+    from codeagent.sandbox import ContainerExecResult
+
+    created: list[dict[str, Any]] = []
+
+    class FakeSandbox:
+        def __init__(self, config: Any, volumes: Any = None) -> None:
+            created.append({"config": config, "volumes": volumes})
+            self.stopped = False
+
+        def start(self) -> None:
+            pass
+
+        def exec(self, cmd: Any, **kwargs: Any) -> Any:
+            return ContainerExecResult(exit_code=0, stdout=b"ok")
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    monkeypatch.setattr(execution, "DockerSandbox", FakeSandbox)
+    ws1 = tmp_path / "ws1"
+    ws2 = tmp_path / "ws2"
+    ws1.mkdir()
+    ws2.mkdir()
+    executor = execution.SandboxCommandExecutor(ws1)
+    executor.execute("true", cwd=ws1, timeout_s=5, max_bytes=10)
+    executor.execute("true", cwd=ws1, timeout_s=5, max_bytes=10)
+    assert len(created) == 1
+    executor.execute("true", cwd=ws2, timeout_s=5, max_bytes=10)
+    assert len(created) == 2
+    assert str(ws2.resolve()) in created[1]["volumes"]
+
+
 def test_start_real_passes_limits_and_volumes(monkeypatch: Any):
     recorded: dict[str, Any] = {}
     stub_container = StubContainer()

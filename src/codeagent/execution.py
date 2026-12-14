@@ -135,6 +135,8 @@ class SandboxCommandExecutor:
         self.repo_dir = Path(repo_dir).resolve()
         self.config = config or SandboxConfig()
         self._sandbox = sandbox
+        self._owns_sandbox = sandbox is None
+        self._mounted_dir: Path | None = self.repo_dir if sandbox is None else None
 
     def _effective_config(self) -> SandboxConfig:
         """Align container uid/gid with the host owner on POSIX (ISS-047).
@@ -151,13 +153,25 @@ class SandboxCommandExecutor:
                 return self.config.model_copy(update={"user": f"{getuid()}:{getgid()}"})
         return self.config
 
-    def _ensure_sandbox(self) -> DockerSandbox:
-        if self._sandbox is None:
-            self._sandbox = DockerSandbox(
-                self._effective_config(),
-                volumes={str(self.repo_dir): {"bind": CONTAINER_WORKDIR, "mode": "rw"}},
-            )
-            self._sandbox.start()
+    def _ensure_sandbox(self, cwd: Path | None = None) -> DockerSandbox:
+        """Return a started sandbox with `cwd` (default repo_dir) mounted.
+
+        Owned sandboxes are recreated when the requested workspace differs
+        from the current mount, so one executor can grade/verify across
+        successive disposable workspaces (ISS-048). An injected sandbox is
+        used as-is (tests).
+        """
+        wanted = (cwd or self.repo_dir).resolve()
+        if self._sandbox is not None and (not self._owns_sandbox or self._mounted_dir == wanted):
+            return self._sandbox
+        if self._sandbox is not None:
+            self._sandbox.stop()
+        self._sandbox = DockerSandbox(
+            self._effective_config(),
+            volumes={str(wanted): {"bind": CONTAINER_WORKDIR, "mode": "rw"}},
+        )
+        self._mounted_dir = wanted
+        self._sandbox.start()
         return self._sandbox
 
     def execute(
@@ -168,7 +182,7 @@ class SandboxCommandExecutor:
         timeout_s: float,
         max_bytes: int,
     ) -> CommandResult:
-        sandbox = self._ensure_sandbox()
+        sandbox = self._ensure_sandbox(cwd)
         seconds = max(1, math.ceil(timeout_s))
         wrapped = ["timeout", "--signal=KILL", str(seconds), "sh", "-lc", command]
         exec_result = sandbox.exec(wrapped, workdir=CONTAINER_WORKDIR)
