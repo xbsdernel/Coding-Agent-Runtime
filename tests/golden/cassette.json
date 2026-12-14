@@ -1,0 +1,27 @@
+{
+  "run_id": "golden-v1",
+  "entries": [
+    {
+      "step": 0,
+      "payload": {
+        "content": "<tool_call>\n{\"name\": \"view\", \"arguments\": {\"path\": \"a.py\"}}\n</tool_call>",
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "cached_tokens": 4,
+        "cost_usd": 0.001
+      },
+      "content_hash": "f13ce2b8925b692423869836637d708efc01299cc4b9b56a31da920cd81eb772"
+    },
+    {
+      "step": 1,
+      "payload": {
+        "content": "<tool_call>\n{\"name\": \"submit\", \"arguments\": {\"message\": \"done\"}}\n</tool_call>",
+        "prompt_tokens": 12,
+        "completion_tokens": 3,
+        "cached_tokens": 6,
+        "cost_usd": 0.001
+      },
+      "content_hash": "84ab7f10d3cf585c6fd56eb4bff9ed037f2fc57ed242a8393e5c746a2e5676ef"
+    }
+  ]
+}

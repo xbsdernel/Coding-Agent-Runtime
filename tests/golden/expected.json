@@ -1,0 +1,12 @@
+{
+  "cached_tokens": 10,
+  "completion_tokens": 8,
+  "prompt_tokens": 22,
+  "run_id": "golden-v1",
+  "steps_used": 2,
+  "stop_reason": "submitted",
+  "tool_sequence": [
+    "view",
+    "submit"
+  ]
+}

@@ -27,6 +27,16 @@ def test_ci_workflow_exists_and_valid():
     assert "3.12" in content
 
 
+def test_ci_workflow_has_eval_gate():
+    """Verify the ISS-040 evaluation gate job, golden test, and micro-suite script."""
+    root = Path(__file__).resolve().parent.parent
+    content = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "eval-gate:" in content
+    assert "test_golden_replay.py" in content
+    assert "grade_micro_suite.py" in content
+    assert "micro_suite_stats.json" in content
+
+
 def test_pyproject_defines_ci_markers():
     """Verify pytest markers are defined in pyproject.toml."""
     root = Path(__file__).resolve().parent.parent

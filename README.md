@@ -200,6 +200,11 @@ The script writes the raw `repo,patch_type,verdict` CSV and a deterministic
 JSON summary with per-patch-type `pass@1`, `pass^1`, and a seeded 95%
 cluster-bootstrap CI over repos (see [`docs/statistics.md`](docs/statistics.md)).
 
+CI runs a dedicated `eval-gate` job (ISS-040) on every PR: the committed
+golden cassette in `tests/golden/` must replay deterministically through
+the real tool registry, and the full micro-suite gold/trap grading script
+must match expectations.
+
 ---
 
 ## Experimental Workflow & Research Standards
