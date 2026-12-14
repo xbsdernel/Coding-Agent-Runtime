@@ -234,8 +234,8 @@ Development follows a staged 7-phase plan:
 | P0 | Project scaffold, schemas, CI | ✅ Done |
 | P1 | Model server, sandbox, tools, micro-suite | ✅ Done |
 | P2 | Agent loop, replay, context policies, hooks | ✅ Done |
-| P3 | Statistics, cost model, result store, CI gate | 🟡 In progress (statistics done) |
-| P4 | Pilot, hardening, pre-registration | ⬜ Planned |
+| P3 | Statistics, cost model, result store, CI gate | ✅ Done |
+| P4 | Pilot, hardening, pre-registration | 🟡 In progress (EXP-001 pipeline pilot done) |
 | P5 | Screening, main experiments, cost validation | ⬜ Planned |
 | P6–P7 | Analysis, reporting, optional stretches | ⬜ Planned |
 
