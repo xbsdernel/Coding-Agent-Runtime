@@ -54,6 +54,40 @@ def test_sandbox_executor_timeout_kills(tmp_path: Path):
     assert result.killed is True
 
 
+def test_sandbox_reset_fresh_clears_container_state(tmp_path: Path):
+    from codeagent.sandbox import DockerSandbox
+
+    (tmp_path / "a.txt").write_text("hello\n")
+    sandbox = DockerSandbox(offline=False)
+    sandbox.start()
+    try:
+        first = sandbox.exec(
+            ["sh", "-lc", "echo state > /tmp/state.txt && cat /tmp/state.txt"], workdir="/"
+        )
+        assert b"state" in first.stdout
+        sandbox.reset_fresh()
+        second = sandbox.exec(
+            ["sh", "-lc", "cat /tmp/state.txt 2>/dev/null || echo gone"], workdir="/"
+        )
+        assert b"gone" in second.stdout
+    finally:
+        sandbox.stop()
+
+
+def test_sandbox_executor_no_leaked_containers(tmp_path: Path):
+    import docker as docker_lib
+
+    client = docker_lib.from_env()
+    before = {c.id for c in client.containers.list(all=True)}
+    executor = SandboxCommandExecutor(tmp_path)
+    try:
+        executor.execute("echo hi", cwd=tmp_path, timeout_s=10, max_bytes=1024)
+    finally:
+        executor.close()
+    after = {c.id for c in client.containers.list(all=True)}
+    assert after <= before
+
+
 def test_sandbox_executor_network_disabled(tmp_path: Path):
     executor = SandboxCommandExecutor(tmp_path)
     try:
