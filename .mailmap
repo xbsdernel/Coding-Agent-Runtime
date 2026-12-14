@@ -1,0 +1,5 @@
+# Canonical contributor identity (ISS-041).
+# History is not rewritten; git applies these mappings when displaying
+# authorship (e.g. `git shortlog -sne --all`, GitHub contributor graph).
+Mohamed Hussien <Mohamed101hussien@gmail.com> Mohamed Hussine <144645944+xbsdernel@users.noreply.github.com>
+Mohamed Hussien <Mohamed101hussien@gmail.com> <Mohamed101hussien@gmail.com>

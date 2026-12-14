@@ -241,6 +241,15 @@ Development follows a staged 7-phase plan:
 
 ---
 
+## Contributor identity
+
+Canonical identity: **Mohamed Hussien <Mohamed101hussien@gmail.com>**.
+Older commits were authored as `Mohamed Hussine
+<144645944+xbsdernel@users.noreply.github.com>`; [`.mailmap`](.mailmap)
+maps both to the canonical identity without rewriting history.
+
+---
+
 ## License
 
 Apache 2.0
