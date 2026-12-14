@@ -203,6 +203,120 @@ def test_invalid_config_exits_cleanly(tmp_path: Path):
     assert "Traceback" not in result.output
 
 
+def _golden_cassette(tmp_path: Path) -> Path:
+    from codeagent.replay import Cassette, record_response
+
+    cassette = Cassette(run_id="recorded")
+    record_response(
+        cassette,
+        ModelResponse(
+            content=(
+                '<tool_call>\n{"name": "submit", "arguments": {"message": "done"}}\n</tool_call>'
+            ),
+            prompt_tokens=3,
+            completion_tokens=1,
+        ),
+    )
+    path = tmp_path / "cassette.json"
+    cassette.save(path)
+    return path
+
+
+def _replay_with_config(tmp_path: Path, extra: list[str]) -> Any:
+    cfg_path = _write_config(tmp_path)
+    db = tmp_path / "replay.duckdb"
+    result = CliRunner().invoke(
+        main,
+        [
+            "replay",
+            "--cassette",
+            str(_golden_cassette(tmp_path)),
+            "--workspace",
+            str(tmp_path),
+            "--trace",
+            str(tmp_path / "replay.jsonl"),
+            "--results-db",
+            str(db),
+            "--experiment-config",
+            str(cfg_path),
+            *extra,
+        ],
+    )
+    return result, db
+
+
+def test_replay_config_hash_matches_run_hash(tmp_path: Path):
+    from codeagent.store import ResultStore
+
+    run_result, _ = _run_cli(tmp_path, ["--results-db", str(tmp_path / "r.duckdb")])
+    assert run_result.exit_code == 0, run_result.output
+    run_hash = next(
+        line.split("config hash: ")[1].rstrip(")")
+        for line in run_result.output.splitlines()
+        if "config hash:" in line
+    )
+    replay_result, db = _replay_with_config(tmp_path, [])
+    assert replay_result.exit_code == 0, replay_result.output
+    assert f"config hash: {run_hash}" in replay_result.output
+    with ResultStore(db) as store:
+        rows = store.rows()
+        assert len(rows) == 1
+        assert rows[0].config_hash == run_hash
+        assert rows[0].seed == 0
+
+
+def test_replay_flag_seed_overrides_config(tmp_path: Path):
+    from codeagent.store import ResultStore
+
+    result, db = _replay_with_config(tmp_path, ["--seed", "7"])
+    assert result.exit_code == 0, result.output
+    with ResultStore(db) as store:
+        assert store.rows()[0].seed == 7
+
+
+def test_replay_without_config_has_empty_hash(tmp_path: Path):
+    from codeagent.store import ResultStore
+
+    db = tmp_path / "r.duckdb"
+    result = CliRunner().invoke(
+        main,
+        [
+            "replay",
+            "--cassette",
+            str(_golden_cassette(tmp_path)),
+            "--workspace",
+            str(tmp_path),
+            "--trace",
+            str(tmp_path / "replay.jsonl"),
+            "--results-db",
+            str(db),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    with ResultStore(db) as store:
+        assert store.rows()[0].config_hash == ""
+
+
+def test_replay_invalid_config_exits_cleanly(tmp_path: Path):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"experiment_id": "x"}), encoding="utf-8")
+    result = CliRunner().invoke(
+        main,
+        [
+            "replay",
+            "--cassette",
+            str(_golden_cassette(tmp_path)),
+            "--workspace",
+            str(tmp_path),
+            "--experiment-config",
+            str(bad),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "invalid experiment config" in result.output
+    assert "Traceback" not in result.output
+
+
 def test_unknown_tool_in_config_exits_cleanly(tmp_path: Path):
     cfg_path = _write_config(tmp_path, tools_enabled=["explode"])
     result = CliRunner().invoke(
