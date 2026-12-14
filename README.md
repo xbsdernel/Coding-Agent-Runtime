@@ -185,7 +185,9 @@ codeagent view-trace --trace traces/run.jsonl --output reports/run.md
 `codeagent run --experiment-config FILE.json` freezes an
 `ExperimentConfig` (budgets, sampling, context policy, sandbox limits,
 hooks/tools) with explicit flags overriding file values; the config hash
-is printed and persisted in result rows.
+is printed and persisted in result rows. `codeagent replay` accepts the
+same `--experiment-config` flag, so replayed episodes carry the same
+config provenance in the result store.
 
 `run`/`replay --results-db PATH --task-id ID --arm LABEL --seed N
 --manifest-id ID` append one `ResultRow` per episode to a DuckDB result
