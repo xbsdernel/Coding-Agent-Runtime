@@ -43,6 +43,29 @@ with ResultStore("reports/results.duckdb") as store:
 and a missing `duckdb` raises a `ResultStoreError` naming the extra to
 install.
 
+## Multi-episode runner (ISS-049)
+
+`ExperimentRunner` executes a task × seed × arm matrix through
+`AgentLoop` with reproducible records:
+
+- **Identity:** episode key `(task_id, arm, seed, config_hash, manifest_id)`;
+  duplicate keys abort before execution.
+- **Resume:** terminal rows (`pass`/`fail`) are skipped; `error` rows are
+  retried and the new row supersedes by recency (the store is append-only —
+  aggregate over the latest row per key). Re-running a completed matrix
+  executes zero episodes.
+- **Isolation:** every episode gets a fresh copy of its pristine task
+  workspace; the source is never mutated. Executors are per-episode
+  (sandboxed by default via `make_executor`) and always closed.
+- **Failures:** per-episode exceptions synthesize an `error` row and never
+  abort siblings; infrastructure failures (invalid matrix, manifest
+  mismatch, unavailable executor) abort before the matrix starts.
+- **Reconciliation:** the summary asserts
+  `executed + skipped == scheduled` and `rows_persisted == executed`.
+
+A replay-based demo lives at `scripts/run_matrix.py` (golden cassette,
+2 arms × 2 seeds; a second invocation demonstrates resume).
+
 ## `pass@k`
 
 For a task with `n` samples, `c` of which pass, the unbiased estimator is

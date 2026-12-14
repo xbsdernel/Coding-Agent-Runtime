@@ -44,6 +44,13 @@ from codeagent.execution import (
     SandboxCommandExecutor,
     make_executor,
 )
+from codeagent.experiment_runner import (
+    EpisodeOutcome,
+    EpisodeSpec,
+    ExperimentRunner,
+    MatrixError,
+    MatrixSummary,
+)
 from codeagent.grader import (
     GradingResult,
     ImageBuildMetrics,
@@ -161,10 +168,13 @@ __all__ = [
     "DockerSandbox",
     "EDIT_FILE_TOOL",
     "EditFormat",
+    "EpisodeOutcome",
     "EpisodeResult",
+    "EpisodeSpec",
     "EventKind",
     "ExecutionError",
     "ExperimentConfig",
+    "ExperimentRunner",
     "GradingResult",
     "HookResult",
     "HookRunner",
@@ -172,6 +182,8 @@ __all__ = [
     "HttpModelAdapter",
     "ImageBuildMetrics",
     "LoopState",
+    "MatrixError",
+    "MatrixSummary",
     "McNemarResult",
     "ModelAdapter",
     "ModelResponse",
