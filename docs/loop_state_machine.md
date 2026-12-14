@@ -66,6 +66,22 @@ history unchanged.
 `HookRunner` is optional and the loop behaves exactly as before when it
 is absent.
 
+## Tool parsing modes (ISS-037)
+
+`AgentLoop(tool_mode=..., tool_definitions=...)` selects how model turns
+become tool calls:
+
+- `None` (default): legacy native `<tool_call>` parsing, no schema gate —
+  behaviour is unchanged.
+- `ToolMode.NATIVE` / `TEXT_FORMAT` / `GUIDED_DECODING`: parsed via
+  `tool_parser.parse_tool_call_by_mode` and validated against the supplied
+  definitions (default: `get_core_tool_definitions()`).
+
+A call that fails parsing or schema validation never reaches the tool
+registry. It is traced as `tool_call` with `valid: false` and a
+`parse_error`, fed back as a deterministic error observation, and counted
+for stall detection, so the model can recover.
+
 - **Tool exceptions become observations**: a raising tool is converted to
   an error `ToolExecutionResult`, traced as `tool_result` with
   `is_error=True`, appended as a `tool` message, and the loop continues.

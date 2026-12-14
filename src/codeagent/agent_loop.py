@@ -30,6 +30,11 @@ Guarantees:
   ``context_policy``), and ``hook_runner`` traces plan results, refuses
   tamper-flagged patches, and appends verification observations after a
   successful mutating tool.
+- Tool parsing is opt-in (ISS-037): with ``tool_mode=None`` (default) the
+  legacy native ``<tool_call>`` parser runs unchanged; with a ``ToolMode``
+  set, ``tool_parser.parse_tool_call_by_mode`` validates arguments against
+  the tool definitions and invalid calls become error observations
+  instead of reaching the tool registry.
 """
 
 from __future__ import annotations
@@ -43,11 +48,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from codeagent.chat_template import ChatMessage, parse_tool_calls
+from codeagent.chat_template import ChatMessage, ToolDefinition, parse_tool_calls
 from codeagent.context import ContextPolicy, apply_context_policy, context_tokens
 from codeagent.schemas import BudgetSpec, EventKind, StopReason
 from codeagent.stall import StallDetection, StallDetector
-from codeagent.tools import ToolExecutionResult
+from codeagent.tool_parser import ToolMode, parse_tool_call_by_mode
+from codeagent.tools import ToolExecutionResult, get_core_tool_definitions
 from codeagent.trace import TraceReader, TraceWriter
 
 if TYPE_CHECKING:
@@ -152,6 +158,8 @@ class AgentLoop:
         context_chunk_size: int = 4,
         hook_runner: HookRunner | None = None,
         workspace: Path | str | None = None,
+        tool_mode: ToolMode | str | None = None,
+        tool_definitions: dict[str, ToolDefinition] | None = None,
     ) -> None:
         if model_retries < 0:
             raise ValueError("model_retries must be >= 0")
@@ -171,6 +179,8 @@ class AgentLoop:
         self.context_keep_last = context_keep_last
         self.context_chunk_size = context_chunk_size
         self.hook_runner = hook_runner
+        self.tool_mode = ToolMode(tool_mode) if tool_mode is not None else None
+        self.tool_definitions = tool_definitions
         self.workspace = Path(workspace).resolve() if workspace is not None else None
         self.state = LoopState.awaiting_model
         self._step = 0
@@ -183,6 +193,38 @@ class AgentLoop:
 
     def _log(self, kind: EventKind, payload: dict[str, Any], **kw: Any) -> None:
         self.trace_writer.log(self.run_id, self._step, kind, payload, **kw)
+
+    def _parse_turn(self, content: str) -> list[dict[str, Any]]:
+        """Parse one model turn into normalised tool-call dicts.
+
+        Each entry carries ``name``, ``arguments``, ``valid`` and
+        ``parse_error``. With no ``tool_mode`` the legacy native parser is
+        used and every call is treated as valid (historical behaviour).
+        """
+        if self.tool_mode is None:
+            return [
+                {
+                    "name": str(c.get("name", "")),
+                    "arguments": c.get("arguments") or {},
+                    "valid": True,
+                    "parse_error": None,
+                }
+                for c in parse_tool_calls(content)
+            ]
+        definitions = self.tool_definitions or get_core_tool_definitions()
+        calls: list[dict[str, Any]] = []
+        for parsed in parse_tool_call_by_mode(content, self.tool_mode, definitions):
+            calls.append(
+                {
+                    "name": parsed.name,
+                    "arguments": parsed.arguments if isinstance(parsed.arguments, dict) else {},
+                    "valid": parsed.is_valid,
+                    "parse_error": None
+                    if parsed.is_valid
+                    else (parsed.error or "invalid tool call"),
+                }
+            )
+        return calls
 
     def _messages_for_model(self, history: list[ChatMessage]) -> list[ChatMessage]:
         """Apply the configured context policy and trace its effect.
@@ -362,10 +404,15 @@ class AgentLoop:
             if reason is not None:
                 return self._finish(LoopState.budget_exhausted, reason)
 
-            tool_calls = parse_tool_calls(response.content)
+            tool_calls = self._parse_turn(response.content)
             history.append(
                 ChatMessage(
-                    role="assistant", content=response.content, tool_calls=tool_calls or None
+                    role="assistant",
+                    content=response.content,
+                    tool_calls=[
+                        {"name": c["name"], "arguments": c["arguments"]} for c in tool_calls
+                    ]
+                    or None,
                 )
             )
             if self.hook_runner is not None:
@@ -387,7 +434,41 @@ class AgentLoop:
                 arguments = call.get("arguments") or {}
                 if not isinstance(arguments, dict):
                     arguments = {"value": arguments}
-                self._log(EventKind.tool_call, {"tool": name, "arguments": arguments})
+                self._log(
+                    EventKind.tool_call,
+                    {
+                        "tool": name,
+                        "arguments": arguments,
+                        "valid": bool(call.get("valid", True)),
+                        "parse_error": call.get("parse_error"),
+                    },
+                )
+                if not call.get("valid", True):
+                    # Schema/parse-invalid calls never reach the registry;
+                    # the model gets a deterministic error observation.
+                    result = ToolExecutionResult(
+                        output=f"Error: invalid tool call '{name}': {call.get('parse_error')}",
+                        is_error=True,
+                    )
+                    self._log(
+                        EventKind.tool_result,
+                        {"tool": name, "is_error": True, "output": result.output},
+                    )
+                    history.append(
+                        ChatMessage(
+                            role="tool",
+                            name=name,
+                            content=result.output,
+                            tool_call_id=f"step-{self._step}-{name}",
+                        )
+                    )
+                    changed_inv: bool | None = None
+                    if name in _MUTATING_TOOLS:
+                        changed_inv = False
+                    detection = self.stall_detector.observe(name, arguments, changed=changed_inv)
+                    if detection is not None:
+                        return self._stop_for_stall(detection)
+                    continue
                 tamper_output: str | None = None
                 if name == "patch" and self.hook_runner is not None:
                     patch_text = arguments.get("patch")
