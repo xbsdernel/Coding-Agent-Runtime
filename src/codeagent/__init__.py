@@ -79,6 +79,13 @@ from codeagent.splitter import (
     split_tasks,
 )
 from codeagent.stall import StallDetection, StallDetector, StallKind
+from codeagent.stats import (
+    McNemarResult,
+    cluster_bootstrap_ci,
+    mcnemar_exact,
+    pass_at_k,
+    pass_pow_k,
+)
 from codeagent.task import (
     BENCHMARK_TASKS,
     TASK_CALC,
@@ -142,6 +149,7 @@ __all__ = [
     "HookRunner",
     "ImageBuildMetrics",
     "LoopState",
+    "McNemarResult",
     "ModelAdapter",
     "ModelResponse",
     "ParsedToolCall",
@@ -184,6 +192,7 @@ __all__ = [
     "build_task_image",
     "check_prefix_stability",
     "check_syntax",
+    "cluster_bootstrap_ci",
     "compare_events",
     "compare_traces",
     "context_savings",
@@ -197,11 +206,14 @@ __all__ = [
     "is_ripgrep_available",
     "load_trace",
     "mask_placeholder",
+    "mcnemar_exact",
     "parse_guided_decoding",
     "parse_native_tool_call",
     "parse_plaintext_action",
     "parse_tool_call_by_mode",
     "parse_tool_calls",
+    "pass_at_k",
+    "pass_pow_k",
     "patch_modifies_test_files",
     "prefix_is_stable",
     "render_markdown",

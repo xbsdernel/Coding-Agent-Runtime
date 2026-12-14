@@ -1,0 +1,80 @@
+# Statistical Evaluation Primitives (ISS-030)
+
+`codeagent.stats` implements the estimators used in experiment reports.
+Everything is pure Python (no NumPy/SciPy), seeded, and deterministic so
+CI can check parity with hand-computed values.
+
+## `pass@k`
+
+For a task with `n` samples, `c` of which pass, the unbiased estimator is
+
+```
+pass@k = 1 - C(n - c, k) / C(n, k)
+```
+
+i.e. the probability that at least one of `k` draws without replacement
+passes. `pass_at_k(clusters, k)` averages this over tasks; every task must
+have at least `k` samples.
+
+## `pass^k`
+
+Reliability: the probability that `k` independent draws all pass.
+
+```
+pass^k = (c / n)^k
+```
+
+`pass_pow_k(clusters, k)` averages over tasks. As `k` grows, `pass@k`
+rises and `pass^k` falls; both stay in `[0, 1]`.
+
+Reference table used in the tests (three tasks, 4/2/2 samples):
+
+| Task | Outcomes | `pass@1` | `pass@2` | `pass^1` | `pass^2` |
+|------|----------|---------:|---------:|---------:|---------:|
+| t1 | T T F F | 0.5 | 5/6 | 0.25 | 0.25 |
+| t2 | T F | 0.5 | 1.0 | 0.5 | 0.25 |
+| t3 | F F | 0.0 | 0.0 | 0.0 | 0.0 |
+| mean | | 1/3 | 11/18 | 1/3 | 1/6 |
+
+## Cluster bootstrap CI
+
+```python
+from codeagent.stats import cluster_bootstrap_ci, pass_at_k
+
+lower, upper = cluster_bootstrap_ci(clusters, seed=0)  # pass@1
+lower, upper = cluster_bootstrap_ci(clusters, lambda sample: pass_at_k(sample, 5), seed=0)
+```
+
+Whole **tasks** are resampled with replacement, then the statistic is
+recomputed on each resample and the percentile interval is taken. This is
+the right unit: episodes from the same task are correlated, so resampling
+episodes treats them as independent evidence and produces intervals that
+are too narrow. The function uses a local `random.Random(seed)`, so runs
+with the same seed are reproducible and the global RNG is untouched. The
+interval is widened when needed to contain the point estimate.
+
+## Exact McNemar test
+
+For paired arms, only discordant pairs carry information:
+
+| | B pass | B fail |
+|---|---:|---:|
+| **A pass** | — | `b10` |
+| **A fail** | `b01` | — |
+
+Under the null the discordant pairs are symmetric, so
+`X ~ Binomial(n, 0.5)` with `n = b01 + b10` and
+
+```
+p = 2 * P(X <= min(b01, b10))     (capped at 1)
+```
+
+`mcnemar_exact(a, b)` returns the discordant counts, `n_discordant`, and
+the exact two-sided `p_value`.
+
+| Discordant (`b01` vs `b10`) | p-value |
+|---|---:|
+| 0 vs 0 | 1.0 |
+| 10 vs 0 | 2/1024 = 0.001953125 |
+| 3 vs 1 | 10/16 = 0.625 |
+| 5 vs 5 | 1.0 |
