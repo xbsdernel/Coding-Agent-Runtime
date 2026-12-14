@@ -53,6 +53,57 @@ def test_exec_real_handles_none_streams():
     assert result.stderr == b""
 
 
+def test_executor_aligns_container_user_with_host_on_posix(monkeypatch: Any, tmp_path: Any):
+    import codeagent.execution as execution
+
+    captured: dict[str, Any] = {}
+
+    class FakeSandbox:
+        def __init__(self, config: Any, volumes: Any = None) -> None:
+            captured["config"] = config
+            captured["volumes"] = volumes
+
+        def start(self) -> None:
+            pass
+
+        def exec(self, cmd: Any, **kwargs: Any) -> Any:
+            from codeagent.sandbox import ContainerExecResult
+
+            return ContainerExecResult(exit_code=0, stdout=b"ok")
+
+        def stop(self) -> None:
+            pass
+
+    executor = execution.SandboxCommandExecutor(tmp_path)
+    monkeypatch.setattr(execution.os, "name", "posix")
+    monkeypatch.setattr(execution.os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(execution.os, "getgid", lambda: 1000, raising=False)
+    monkeypatch.setattr(execution, "DockerSandbox", FakeSandbox)
+    executor.execute("true", cwd=tmp_path, timeout_s=5, max_bytes=10)
+    assert captured["config"].user == "1000:1000"
+
+
+def test_executor_respects_explicit_user(monkeypatch: Any, tmp_path: Any):
+    import codeagent.execution as execution
+
+    captured: dict[str, Any] = {}
+
+    class FakeSandbox:
+        def __init__(self, config: Any, volumes: Any = None) -> None:
+            captured["config"] = config
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(execution, "DockerSandbox", FakeSandbox)
+    executor = execution.SandboxCommandExecutor(tmp_path, config=SandboxConfig(user="agent"))
+    executor._ensure_sandbox()
+    assert captured["config"].user == "agent"
+
+
 def test_start_real_passes_limits_and_volumes(monkeypatch: Any):
     recorded: dict[str, Any] = {}
     stub_container = StubContainer()
