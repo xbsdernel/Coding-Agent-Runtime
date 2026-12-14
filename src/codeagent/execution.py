@@ -11,6 +11,7 @@ the original host behaviour for trusted/library use, while
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -135,10 +136,25 @@ class SandboxCommandExecutor:
         self.config = config or SandboxConfig()
         self._sandbox = sandbox
 
+    def _effective_config(self) -> SandboxConfig:
+        """Align container uid/gid with the host owner on POSIX (ISS-047).
+
+        The default container user (`nobody`) usually cannot write to a
+        host-owned bind mount. On POSIX, run as the host uid:gid so the
+        mounted workspace is writable; `no_new_privileges` still applies.
+        An explicitly configured user is respected unchanged.
+        """
+        if os.name == "posix" and self.config.user == "nobody":
+            getuid = getattr(os, "getuid", None)
+            getgid = getattr(os, "getgid", None)
+            if getuid is not None and getgid is not None:
+                return self.config.model_copy(update={"user": f"{getuid()}:{getgid()}"})
+        return self.config
+
     def _ensure_sandbox(self) -> DockerSandbox:
         if self._sandbox is None:
             self._sandbox = DockerSandbox(
-                self.config,
+                self._effective_config(),
                 volumes={str(self.repo_dir): {"bind": CONTAINER_WORKDIR, "mode": "rw"}},
             )
             self._sandbox.start()
