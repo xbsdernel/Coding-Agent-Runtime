@@ -453,9 +453,14 @@ class CoreToolRegistry:
         return ToolExecutionResult(output=text, is_error=is_error, truncated=truncated)
 
     def _resolve_safe_path(self, rel_path: str) -> Path:
-        """Resolve a relative path ensuring it does not escape repo_dir."""
+        """Resolve a path ensuring it stays inside ``repo_dir``.
+
+        Containment is checked on resolved path components (not string
+        prefixes), so a sibling directory whose name merely starts with the
+        repo name (``repo_secret`` next to ``repo``) is rejected.
+        """
         target = (self.repo_dir / rel_path).resolve()
-        if not str(target).startswith(str(self.repo_dir)):
+        if not target.is_relative_to(self.repo_dir):
             raise ValueError(f"Path '{rel_path}' escapes the repository root")
         return target
 

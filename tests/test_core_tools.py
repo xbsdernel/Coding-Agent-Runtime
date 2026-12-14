@@ -118,6 +118,37 @@ def test_view_tool_error(scratch_repo: Path):
     assert "cannot be greater than end_line" in res3.output
 
 
+def test_path_guard_rejects_sibling_directory_with_shared_prefix(scratch_repo: Path):
+    """A sibling like ``scratch_repo_secret`` must not pass the containment check.
+
+    String-prefix containment accepts ``/tmp/scratch_repo_secret`` for repo
+    ``/tmp/scratch_repo``; component-wise containment must reject it for
+    every path-taking tool.
+    """
+    sibling = scratch_repo.parent / f"{scratch_repo.name}_secret"
+    sibling.mkdir()
+    secret = sibling / "secret.txt"
+    secret.write_text("TOP SECRET\n")
+    registry = CoreToolRegistry(scratch_repo)
+
+    for tool, args in [
+        ("view", {"path": f"../{sibling.name}/secret.txt"}),
+        ("outline", {"path": f"../{sibling.name}/secret.txt"}),
+        ("search", {"pattern": "SECRET", "path": f"../{sibling.name}"}),
+        ("edit", {"path": f"../{sibling.name}/secret.txt", "old_str": "SECRET", "new_str": "gone"}),
+        ("view", {"path": str(secret)}),  # absolute path outside the repo
+    ]:
+        result = registry.execute(tool, args)
+        assert result.is_error, (tool, args)
+        assert "escapes the repository root" in result.output, (tool, args, result.output)
+    assert secret.read_text() == "TOP SECRET\n", "traversal must not modify the sibling"
+
+    # Normalisation that stays inside the repo is still allowed.
+    inside = registry.execute("view", {"path": "src/../src/calc.py"})
+    assert not inside.is_error
+    assert "def add" in inside.output
+
+
 # ---------------------------------------------------------------------------
 # Tool: search Tests
 # ---------------------------------------------------------------------------
