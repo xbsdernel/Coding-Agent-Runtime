@@ -50,15 +50,17 @@ def test_ci_installs_from_lockfile():
 
 def test_lockfile_satisfies_direct_dependencies():
     sys_path_scripts = str(Path(__file__).resolve().parent.parent / "scripts")
-    assert sys_path_scripts not in sys.path
-    sys.path.insert(0, sys_path_scripts)
+    added = sys_path_scripts not in sys.path
+    if added:
+        sys.path.insert(0, sys_path_scripts)
     try:
         from check_lockfile import check
 
         root = Path(__file__).resolve().parent.parent
         assert check(root) == []
     finally:
-        sys.path.remove(sys_path_scripts)
+        if added:
+            sys.path.remove(sys_path_scripts)
 
 
 def test_pyproject_defines_ci_markers():
