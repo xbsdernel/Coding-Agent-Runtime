@@ -252,6 +252,8 @@ def test_one_entry_suite_stats_end_to_end(tmp_path: Path, capsys):
         str(tmp_path / "cli" / "results.csv"),
         "--stats-output",
         str(cli_stats),
+        "--execution",
+        "host",
     ]
     old_argv = sys.argv
     try:
