@@ -43,6 +43,7 @@ from codeagent.grader import (
     patch_modifies_test_files,
     strip_test_modifications,
 )
+from codeagent.hooks import HookResult, HookRunner, PlanHook, TamperHook, VerifyHook
 from codeagent.replay import (
     Cassette,
     CassetteEntry,
@@ -137,11 +138,14 @@ __all__ = [
     "EventKind",
     "ExperimentConfig",
     "GradingResult",
+    "HookResult",
+    "HookRunner",
     "ImageBuildMetrics",
     "LoopState",
     "ModelAdapter",
     "ModelResponse",
     "ParsedToolCall",
+    "PlanHook",
     "RecordingModel",
     "ReplayDivergenceError",
     "ReplayModel",
@@ -162,6 +166,7 @@ __all__ = [
     "TASK_CALC",
     "TASK_FORMATTER",
     "TASK_GRAPH",
+    "TamperHook",
     "TaskInstance",
     "TaskRecord",
     "ToolDefinition",
@@ -173,6 +178,7 @@ __all__ = [
     "TraceWriter",
     "TraceView",
     "VIEW_FILE_TOOL",
+    "VerifyHook",
     "apply_chat_template",
     "apply_context_policy",
     "build_task_image",
