@@ -590,6 +590,10 @@ async def _live_episode(
             cost_per_1k_cached_prompt=cost_per_1k_cached,
             cassette=cassette,
         )
+        # Verification must run inside the same boundary (ISS-048): share
+        # the episode executor with the verify hook when both are present.
+        if hook_runner is not None and hook_runner.verify is not None and executor is not None:
+            hook_runner.verify.executor = executor
         loop = AgentLoop(
             budget=budget,
             model=adapter,
