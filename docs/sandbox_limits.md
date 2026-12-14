@@ -110,7 +110,18 @@ fallback.
 
 Real execution needs the `docker` Python package (`pip install -e .[sandbox]`,
 also included in `.[dev]`) and a reachable daemon. The real path demuxes
-container stdout/stderr (`exec_run(demux=True)`).
+container stdout/stderr (`exec_run(demux=True)`). The image must provide
+`sh` and GNU `timeout` (the `python:3.12-slim` default does).
+
+On POSIX hosts the sandbox executor runs the container as the host
+`uid:gid` by default so the bind-mounted workspace is writable; an
+explicitly configured container user is respected unchanged. On Windows,
+Docker Desktop file sharing governs mount permissions.
+
+> **Verification status (ISS-047):** daemon integration tests are written
+> and stub-verified, but a full daemon run still needs a host with a working
+> Docker daemon (`pytest -m docker`). Do not treat stub coverage as daemon
+> verification.
 
 ## Testing the real Docker path (ISS-044)
 
