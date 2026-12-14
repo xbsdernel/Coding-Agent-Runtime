@@ -182,6 +182,11 @@ codeagent view-trace --trace traces/run.jsonl --output reports/run.md
 `--max-wallclock`, `--max-cost`) and `--context-policy`
 (`full_history` / `rolling_masking` / `chunked_masking`).
 
+`codeagent run --execution {auto,sandbox,host}` (default `auto`) controls
+how the `run` tool executes shell commands: `auto` uses the Docker sandbox
+when available and fails closed otherwise, `sandbox` requires Docker, and
+`host` is an explicit opt-in for trusted local use only.
+
 ### Grade the micro-suite with statistics
 
 ```bash

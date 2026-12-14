@@ -90,3 +90,22 @@ sandbox_cfg = SandboxConfig(
 with DockerSandbox(sandbox_cfg) as sb:
     result = sb.exec(["python", "solution.py"])
 ```
+
+---
+
+## Tool `run` execution (ISS-036)
+
+`CoreToolRegistry.run()` delegates to a `CommandExecutor`
+(`src/codeagent/execution.py`):
+
+- `HostCommandExecutor` — legacy host behaviour (library default for
+  trusted callers/tests).
+- `SandboxCommandExecutor` — bind-mounts the workspace read-write at
+  `/workspace`, runs `/bin/sh -lc` under `timeout --signal=KILL`, caps
+  combined output at the observation byte limit, and maps timeout exits
+  (124/137) to `killed=True`.
+
+`codeagent run --execution` selects the backend: `auto` (default) uses the
+sandbox when Docker is reachable and fails closed otherwise; `sandbox`
+requires Docker; `host` is an explicit opt-in. There is no silent host
+fallback.

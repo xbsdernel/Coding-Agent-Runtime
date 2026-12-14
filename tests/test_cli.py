@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 from codeagent.agent_loop import ModelResponse
 from codeagent.cli import _git_describe, _is_dirty, main
+from codeagent.execution import ExecutionError
 from codeagent.replay import Cassette, record_response
 from codeagent.schemas import EventKind
 from codeagent.trace import TraceWriter
@@ -79,6 +80,8 @@ class TestCLI:
                     str(trace),
                     "--run-id",
                     "cli-run",
+                    "--execution",
+                    "host",
                 ],
             )
         assert result.exit_code == 0, result.output
@@ -106,10 +109,32 @@ class TestCLI:
                     str(tmp_path),
                     "--trace",
                     str(tmp_path / "t.jsonl"),
+                    "--execution",
+                    "host",
                 ],
             )
         assert result.exit_code == 1
         assert "ERROR: episode ended errored" in result.output
+
+    def test_run_execution_auto_fails_closed_without_docker(self, tmp_path: Path):
+        with patch(
+            "codeagent.cli.make_executor",
+            side_effect=ExecutionError("Docker is not available; refusing"),
+        ):
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--prompt",
+                    "fix",
+                    "--workspace",
+                    str(tmp_path),
+                    "--execution",
+                    "auto",
+                ],
+            )
+        assert result.exit_code == 1
+        assert "Docker is not available" in result.output
 
     def test_replay_writes_trace_and_compares(self, tmp_path: Path):
         cassette = Cassette(run_id="recorded")

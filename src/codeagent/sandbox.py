@@ -144,6 +144,7 @@ class DockerSandbox:
         config: SandboxConfig | None = None,
         *,
         offline: bool | None = None,
+        volumes: dict[str, dict[str, str]] | None = None,
     ) -> None:
         self.config = config or SandboxConfig()
         self.metrics = ContainerMetrics()
@@ -151,6 +152,7 @@ class DockerSandbox:
         self._client: Any = None
         self._container: Any = None
         self._snapshot_image: str | None = None
+        self._volumes = volumes or {}
 
     # ------------------------------------------------------------------
     # Context manager support
@@ -190,6 +192,7 @@ class DockerSandbox:
             network_disabled=self.config.network_disabled,
             user=self.config.user,
             security_opt=(["no-new-privileges"] if self.config.no_new_privileges else []),
+            volumes=self._volumes,
             remove=False,
         )
 
@@ -325,5 +328,6 @@ class DockerSandbox:
             network_disabled=self.config.network_disabled,
             user=self.config.user,
             security_opt=(["no-new-privileges"] if self.config.no_new_privileges else []),
+            volumes=self._volumes,
             remove=False,
         )

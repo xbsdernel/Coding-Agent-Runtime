@@ -16,6 +16,7 @@ from codeagent.agent_loop import AgentLoop, EpisodeResult
 from codeagent.chat_template import ChatMessage
 from codeagent.client import AsyncChatClient, ChatClientError
 from codeagent.context import ContextPolicy
+from codeagent.execution import ExecutionError, make_executor
 from codeagent.replay import (
     Cassette,
     ReplayDivergenceError,
@@ -209,6 +210,14 @@ def info() -> None:
     default=None,
     help="Context policy applied before every model call.",
 )
+@click.option(
+    "--execution",
+    type=click.Choice(["auto", "sandbox", "host"]),
+    default="auto",
+    show_default=True,
+    help="Command execution backend for the run tool. 'auto' uses the Docker "
+    "sandbox when available and fails closed otherwise; 'host' is an explicit opt-in.",
+)
 @_budget_options
 def run(
     prompt: str,
@@ -222,6 +231,7 @@ def run(
     trace_path: Path | None,
     cassette_path: Path | None,
     context_policy: str | None,
+    execution: str,
     max_steps: int,
     max_tokens: int,
     max_wallclock: float,
@@ -235,6 +245,10 @@ def run(
         click.secho("ERROR: Refusing to run on a dirty working tree.", fg="red", err=True)
         click.echo("Commit or stash your changes first.", err=True)
         raise SystemExit(1)
+    try:
+        executor = make_executor(execution, workspace_path)
+    except ExecutionError as exc:
+        _fail(str(exc))
 
     run_id = run_id or _default_run_id()
     trace_file = Path(trace_path) if trace_path else Path("traces") / f"{run_id}.jsonl"
@@ -257,6 +271,7 @@ def run(
                     run_id=run_id,
                     cassette_path=cassette_path,
                     context_policy=context_policy,
+                    executor=executor,
                 )
             )
     except (ChatClientError, OSError, ReplayDivergenceError) as exc:
@@ -283,6 +298,7 @@ async def _live_episode(
     run_id: str,
     cassette_path: Path | None,
     context_policy: str | None,
+    executor: Any = None,
 ) -> EpisodeResult:
     """Run one live episode, optionally recording model responses."""
     cassette = Cassette(run_id=run_id) if cassette_path is not None else None
@@ -298,7 +314,7 @@ async def _live_episode(
         loop = AgentLoop(
             budget=budget,
             model=adapter,
-            tools=CoreToolRegistry(workspace),
+            tools=CoreToolRegistry(workspace, executor=executor),
             trace_writer=writer,
             run_id=run_id,
             workspace=workspace,
