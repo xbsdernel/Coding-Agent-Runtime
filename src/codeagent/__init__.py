@@ -96,6 +96,7 @@ from codeagent.stats import (
     pass_at_k,
     pass_pow_k,
 )
+from codeagent.store import ResultStore, ResultStoreError
 from codeagent.task import (
     BENCHMARK_TASKS,
     TASK_CALC,
@@ -174,6 +175,8 @@ __all__ = [
     "ReplayDivergenceError",
     "ReplayModel",
     "ResultRow",
+    "ResultStore",
+    "ResultStoreError",
     "RetryConfig",
     "RunResult",
     "SandboxCommandExecutor",

@@ -23,6 +23,26 @@ OpenAI (`prompt_tokens_details.cached_tokens`) and DeepSeek
 into `EpisodeResult.cached_tokens` and the `model_response` trace event,
 and `codeagent run --cost-per-1k-cached` sets the cached rate.
 
+## Columnar result store (ISS-039)
+
+`codeagent.store.ResultStore` persists `ResultRow` episode records in
+DuckDB (the `eval` extra; also in `dev` for tests) so multi-arm
+experiments can query pass counts and token/cost totals in SQL instead of
+re-parsing traces:
+
+```python
+from codeagent import ResultStore
+
+with ResultStore("reports/results.duckdb") as store:
+    store.append(rows)  # transactional, insertion order kept
+    store.query("SELECT arm, COUNT(*) n FROM result_rows GROUP BY arm")
+    store.export_parquet("reports/results.parquet")
+```
+
+`store.rows()` returns validated `ResultRow` objects in insertion order,
+and a missing `duckdb` raises a `ResultStoreError` naming the extra to
+install.
+
 ## `pass@k`
 
 For a task with `n` samples, `c` of which pass, the unbiased estimator is
