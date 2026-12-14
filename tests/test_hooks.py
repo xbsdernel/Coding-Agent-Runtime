@@ -83,6 +83,50 @@ def test_verify_hook_reports_fail(tmp_path: Path):
     assert result.metadata["returncode"] == 3
 
 
+def test_verify_hook_with_executor_never_runs_on_host(tmp_path: Path):
+    from codeagent.execution import CommandResult
+
+    seen: dict[str, object] = {}
+
+    class FakeExecutor:
+        def execute(self, command, *, cwd, timeout_s, max_bytes):
+            seen["command"] = command
+            seen["cwd"] = cwd
+            return CommandResult(returncode=0, stdout=b"verified-in-sandbox")
+
+        def close(self):
+            pass
+
+    hook = VerifyHook([sys.executable, "-m", "pytest", "-q"], executor=FakeExecutor())
+    result = hook.run(tmp_path)
+    assert result.metadata["sandboxed"] is False  # fake is not a SandboxCommandExecutor
+    assert not result.is_error
+    assert "verified-in-sandbox" in result.output
+    assert seen["cwd"] == tmp_path
+
+
+def test_verify_hook_translates_sys_executable_for_sandbox(tmp_path: Path):
+    from codeagent.execution import SandboxCommandExecutor
+
+    fake_sandbox = type(
+        "FakeSandbox",
+        (),
+        {
+            "exec": lambda self, cmd, **kw: type(
+                "R", (), {"exit_code": 0, "stdout": b"ok", "stderr": b"", "duration_s": 0.0}
+            )(),
+            "start": lambda self: None,
+            "stop": lambda self: None,
+        },
+    )()
+    executor = SandboxCommandExecutor(tmp_path, sandbox=fake_sandbox)  # type: ignore[arg-type]
+    hook = VerifyHook([sys.executable, "-m", "pytest", "-q"], executor=executor)
+    argv = hook._argv_for_executor()
+    assert argv[0] == "python3"
+    result = hook.run(tmp_path)
+    assert result.metadata["sandboxed"] is True
+
+
 def test_verify_hook_rejects_empty_argv():
     with pytest.raises(ValueError, match="argv"):
         VerifyHook([])
