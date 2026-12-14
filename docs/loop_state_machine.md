@@ -64,7 +64,10 @@ Usage `>=` budget exhausts it. Each budget has its own stop reason:
 `codeagent.stall.StallDetector` watches executed actions and fires on:
 repeated identical actions (`stall_window` times), oscillating
 A,B,A,B edits, or `stall_window` consecutive mutating actions that
-change no files. With `BudgetSpec.stall_action="warn_then_stop"` (the
+change no files. Text-only model turns are recorded as a synthetic
+no-tool action with a fixed fingerprint, so consecutive prose responses
+(even with different wording) stall instead of consuming the whole step
+budget. With `BudgetSpec.stall_action="warn_then_stop"` (the
 default) the loop traces one `stall_detected` warning event — exactly
 once — immediately before the terminal `stalled` stop event; with
 `"stop_immediately"` it stops without the warning.

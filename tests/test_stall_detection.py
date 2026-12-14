@@ -140,6 +140,34 @@ async def test_same_edit_three_times_stalls_with_warning_first(tmp_path):
     warning_and_stop_indices(trace_path)
 
 
+async def test_text_only_turns_stall_instead_of_burning_budget(tmp_path):
+    """Consecutive prose responses (even distinct prose) end ``stalled``."""
+    contents = ["I am thinking.", "Still reasoning.", "Maybe another approach.", "unused"]
+    loop, writer, trace_path = make_loop(tmp_path, contents)
+    with writer:
+        result = await loop.run([ChatMessage(role="user", content="fix")])
+    assert result.stop_reason == StopReason.stalled
+    assert result.steps_used == 3
+    warning_and_stop_indices(trace_path)
+    events = TraceReader(trace_path).events()
+    warn = next(e for e in events if e.payload.get("warning") == "stall_detected")
+    assert warn.payload["stall_kind"] == "repeated_action"
+
+
+async def test_single_text_turn_then_actions_does_not_stall(tmp_path):
+    """One narrative turn followed by productive tool calls is allowed."""
+    contents = [
+        "Let me inspect the repository.",
+        '<tool_call>\n{"name": "submit", "arguments": {"message": "done"}}\n</tool_call>',
+    ]
+    loop, writer, trace_path = make_loop(tmp_path, contents)
+    with writer:
+        result = await loop.run([ChatMessage(role="user", content="fix")])
+    assert result.stop_reason == StopReason.submitted
+    events = TraceReader(trace_path).events()
+    assert not any(e.payload.get("warning") == "stall_detected" for e in events)
+
+
 async def test_oscillating_edits_stall(tmp_path):
     contents = [
         edit_content("A", "B"),
