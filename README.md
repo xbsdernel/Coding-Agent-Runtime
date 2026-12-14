@@ -116,13 +116,20 @@ src/codeagent/
     cli.py               # Click CLI: run / replay / view-trace
     client.py            # Async chat-completions client with retries
     context.py           # Cache-aware context policies
+    cost.py              # Cache-aware token cost model
+    execution.py         # Host/sandbox command executors
+    experiment_runner.py # Multi-episode runner (tasks x seeds x arms, resume)
     grader.py            # Patch grading and tamper defense
     hooks.py             # Plan / verify / tamper hooks
     replay.py            # Cassettes, replay model, divergence reporting
     runner.py            # Bounded process runner
     sandbox.py           # Docker sandbox wrapper
     schemas.py           # Frozen Pydantic schemas
+    splitter.py          # Contamination-aware task splitting
     stats.py             # pass@k, pass^k, bootstrap CI, McNemar
+    store.py             # DuckDB result store (Parquet export)
+    task.py              # Benchmark task definitions
+    tool_parser.py       # Multi-mode tool-call parsing + schema validation
     tools.py             # view / search / edit / run / submit / patch / outline
     trace.py             # Append-only JSONL trace writer/reader
     viewer.py            # Trace step/context report
@@ -239,7 +246,7 @@ Development follows a staged 7-phase plan:
 | P1 | Model server, sandbox, tools, micro-suite | ✅ Done |
 | P2 | Agent loop, replay, context policies, hooks | ✅ Done |
 | P3 | Statistics, cost model, result store, CI gate | ✅ Done |
-| P4 | Pilot, hardening, pre-registration | 🟡 In progress (EXP-001 pipeline pilot done) |
+| P4 | Pilot, hardening, pre-registration | 🟡 In progress (EXP-001 done; EXP-002 pre-registered, execution blocked on model server/GPU) |
 | P5 | Screening, main experiments, cost validation | ⬜ Planned |
 | P6–P7 | Analysis, reporting, optional stretches | ⬜ Planned |
 
