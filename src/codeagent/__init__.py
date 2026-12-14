@@ -33,6 +33,16 @@ from codeagent.grader import (
     patch_modifies_test_files,
     strip_test_modifications,
 )
+from codeagent.replay import (
+    Cassette,
+    CassetteEntry,
+    Divergence,
+    RecordingModel,
+    ReplayDivergenceError,
+    ReplayModel,
+    compare_events,
+    compare_traces,
+)
 from codeagent.runner import RunResult, run_with_timeout
 from codeagent.sandbox import (
     ContainerExecResult,
@@ -97,6 +107,8 @@ __all__ = [
     "AsyncChatClient",
     "BENCHMARK_TASKS",
     "BudgetSpec",
+    "Cassette",
+    "CassetteEntry",
     "ChatClientError",
     "ChatClientTimeoutError",
     "ChatMessage",
@@ -104,6 +116,7 @@ __all__ = [
     "ContainerExecResult",
     "ContainerMetrics",
     "CoreToolRegistry",
+    "Divergence",
     "DockerSandbox",
     "EDIT_FILE_TOOL",
     "EditFormat",
@@ -116,6 +129,9 @@ __all__ = [
     "ModelAdapter",
     "ModelResponse",
     "ParsedToolCall",
+    "RecordingModel",
+    "ReplayDivergenceError",
+    "ReplayModel",
     "ResultRow",
     "RetryConfig",
     "RunResult",
@@ -146,6 +162,8 @@ __all__ = [
     "build_task_image",
     "check_prefix_stability",
     "check_syntax",
+    "compare_events",
+    "compare_traces",
     "extract_symbol_outline",
     "generate_task_images_report",
     "get_core_tool_definitions",
