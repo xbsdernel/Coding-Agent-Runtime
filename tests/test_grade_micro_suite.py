@@ -13,10 +13,13 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from grade_micro_suite import (  # noqa: E402
     grade_micro_suite,
+    grade_one,
     summarise,
     write_stats_json,
 )
@@ -86,6 +89,52 @@ def _rows(patch_type: str, verdicts: list[str], repo_prefix: str = "r") -> list[
         {"repo": f"{repo_prefix}{i}", "patch_type": patch_type, "verdict": verdict}
         for i, verdict in enumerate(verdicts)
     ]
+
+
+def test_grade_one_runs_tests_through_executor(tmp_path: Path):
+    """ISS-048: with an executor, pytest runs through it, never host subprocess."""
+    from codeagent.execution import CommandResult
+
+    seen: dict[str, object] = {}
+
+    class FakeExecutor:
+        def execute(self, command, *, cwd, timeout_s, max_bytes):
+            seen["command"] = command
+            seen["cwd"] = cwd
+            return CommandResult(returncode=0, stdout=b"1 passed")
+
+        def close(self):
+            pass
+
+    suite = _one_entry_suite(tmp_path)
+    manifest = json.loads((suite / "manifest.json").read_text(encoding="utf-8"))
+    entry = manifest["tasks"][0]
+    assert grade_one(suite, entry, "gold", executor=FakeExecutor()) == "PASS"
+    assert "pytest" in str(seen["command"])
+    assert str(seen["cwd"]).endswith("repo")
+
+
+def test_grade_main_execution_auto_fails_closed(tmp_path: Path, monkeypatch):
+    import grade_micro_suite as gms
+
+    def boom(*args, **kwargs):
+        raise gms.ExecutionError("Docker is not available; refusing")
+
+    monkeypatch.setattr(gms, "make_executor", boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "grade_micro_suite.py",
+            "--suite-dir",
+            str(_one_entry_suite(tmp_path)),
+            "--execution",
+            "auto",
+        ],
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        gms.main()
+    assert excinfo.value.code == 1
 
 
 def test_summarise_hand_computed_rates_and_ci_contains_point():
