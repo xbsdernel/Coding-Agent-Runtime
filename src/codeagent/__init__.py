@@ -96,7 +96,12 @@ from codeagent.stats import (
     pass_at_k,
     pass_pow_k,
 )
-from codeagent.store import ResultStore, ResultStoreError
+from codeagent.store import (
+    ResultStore,
+    ResultStoreError,
+    episode_to_result_row,
+    outcome_for_stop_reason,
+)
 from codeagent.task import (
     BENCHMARK_TASKS,
     TASK_CALC,
@@ -217,6 +222,7 @@ __all__ = [
     "compare_traces",
     "context_savings",
     "context_tokens",
+    "episode_to_result_row",
     "extract_symbol_outline",
     "generate_task_images_report",
     "get_core_tool_definitions",
@@ -228,6 +234,7 @@ __all__ = [
     "make_executor",
     "mask_placeholder",
     "mcnemar_exact",
+    "outcome_for_stop_reason",
     "parse_guided_decoding",
     "parse_native_tool_call",
     "parse_plaintext_action",

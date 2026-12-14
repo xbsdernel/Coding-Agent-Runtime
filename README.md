@@ -182,6 +182,11 @@ codeagent view-trace --trace traces/run.jsonl --output reports/run.md
 `--max-wallclock`, `--max-cost`) and `--context-policy`
 (`full_history` / `rolling_masking` / `chunked_masking`).
 
+`run`/`replay --results-db PATH --task-id ID --arm LABEL --seed N
+--manifest-id ID` append one `ResultRow` per episode to a DuckDB result
+store (`submitted→pass`, `errored→error`, otherwise `fail`), including
+errored episodes.
+
 `codeagent run --execution {auto,sandbox,host}` (default `auto`) controls
 how the `run` tool executes shell commands: `auto` uses the Docker sandbox
 when available and fails closed otherwise, `sandbox` requires Docker, and

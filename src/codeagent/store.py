@@ -10,11 +10,19 @@ table can be exported to Parquet with DuckDB's native ``COPY``.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from codeagent.schemas import ResultRow
+from codeagent.schemas import ResultRow, StopReason
 
-__all__ = ["ResultStore", "ResultStoreError"]
+if TYPE_CHECKING:
+    from codeagent.agent_loop import EpisodeResult
+
+__all__ = [
+    "ResultStore",
+    "ResultStoreError",
+    "episode_to_result_row",
+    "outcome_for_stop_reason",
+]
 
 
 class ResultStoreError(RuntimeError):
@@ -64,6 +72,49 @@ _INSERT_SQL = (
     f"INSERT INTO result_rows (seq, {', '.join(_COLUMNS)}) "
     f"VALUES ({', '.join(['?'] * (len(_COLUMNS) + 1))})"
 )
+
+
+def outcome_for_stop_reason(reason: StopReason) -> str:
+    """Map an episode stop reason to a `ResultRow.outcome` value.
+
+    ``submitted -> pass``, ``errored -> error``, everything else (budgets,
+    stall, unfinished) ``-> fail``.
+    """
+    if reason == StopReason.submitted:
+        return "pass"
+    if reason == StopReason.errored:
+        return "error"
+    return "fail"
+
+
+def episode_to_result_row(
+    result: EpisodeResult,
+    *,
+    task_id: str,
+    arm: str = "default",
+    seed: int = 0,
+    manifest_id: str = "manual",
+    git_commit: str = "",
+    config_hash: str = "",
+    tamper_flag: bool = False,
+) -> ResultRow:
+    """Convert an `EpisodeResult` plus run metadata into a `ResultRow`."""
+    return ResultRow(
+        task_id=task_id,
+        arm=arm,
+        seed=seed,
+        outcome=outcome_for_stop_reason(result.stop_reason),
+        prompt_tokens=result.prompt_tokens,
+        cached_tokens=result.cached_tokens,
+        completion_tokens=result.completion_tokens,
+        cost_usd=result.cost_usd,
+        wallclock_s=result.wallclock_s,
+        stop_reason=result.stop_reason,
+        tamper_flag=tamper_flag,
+        manifest_id=manifest_id,
+        git_commit=git_commit,
+        config_hash=config_hash,
+    )
 
 
 def _row_values(row: ResultRow) -> tuple[Any, ...]:

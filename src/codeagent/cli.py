@@ -23,9 +23,10 @@ from codeagent.replay import (
     ReplayModel,
     compare_traces,
 )
-from codeagent.schemas import BudgetSpec, StopReason
+from codeagent.schemas import BudgetSpec, EventKind, StopReason
+from codeagent.store import ResultStore, ResultStoreError, episode_to_result_row
 from codeagent.tools import CoreToolRegistry
-from codeagent.trace import TraceWriter
+from codeagent.trace import TraceReader, TraceWriter
 from codeagent.viewer import load_trace, render_markdown
 
 
@@ -96,6 +97,81 @@ def _budget_options(f: Any) -> Any:
         help="Cumulative cost budget in USD.",
     )(f)
     return f
+
+
+def _result_options(f: Any) -> Any:
+    """Shared result-store flags for `run` and `replay` (ISS-042)."""
+    f = click.option(
+        "--results-db",
+        "results_db",
+        default=None,
+        type=click.Path(dir_okay=False, path_type=Path),
+        help="Append this episode as a ResultRow to this DuckDB database.",
+    )(f)
+    f = click.option("--task-id", default="manual", show_default=True)(f)
+    f = click.option("--arm", default="default", show_default=True)(f)
+    f = click.option("--seed", type=int, default=0, show_default=True)(f)
+    f = click.option("--manifest-id", default="manual", show_default=True)(f)
+    return f
+
+
+def _trace_tamper_flag(trace_path: Path) -> bool:
+    """True if the trace records a triggered tamper hook error."""
+    try:
+        events = TraceReader(trace_path).events()
+    except Exception:
+        return False
+    return any(
+        e.kind == EventKind.hook_result
+        and e.payload.get("hook") == "tamper"
+        and e.payload.get("triggered") is True
+        and e.payload.get("is_error") is True
+        for e in events
+    )
+
+
+def _git_head(path: Path) -> str:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _append_result(
+    result: EpisodeResult,
+    trace_file: Path,
+    *,
+    results_db: Path | None,
+    task_id: str,
+    arm: str,
+    seed: int,
+    manifest_id: str,
+    workspace: Path,
+) -> None:
+    """Persist one episode row; clean CLI failure on store errors."""
+    if results_db is None:
+        return
+    row = episode_to_result_row(
+        result,
+        task_id=task_id,
+        arm=arm,
+        seed=seed,
+        manifest_id=manifest_id,
+        git_commit=_git_head(workspace),
+        tamper_flag=_trace_tamper_flag(trace_file),
+    )
+    try:
+        with ResultStore(results_db) as store:
+            store.append_row(row)
+    except (ResultStoreError, OSError, ValueError) as exc:
+        _fail(f"failed to persist result row: {exc}")
+    click.echo(f"ResultRow appended to {results_db} (outcome: {row.outcome})")
 
 
 def _make_budget(
@@ -227,6 +303,7 @@ def info() -> None:
     help="Command execution backend for the run tool. 'auto' uses the Docker "
     "sandbox when available and fails closed otherwise; 'host' is an explicit opt-in.",
 )
+@_result_options
 @_budget_options
 def run(
     prompt: str,
@@ -242,6 +319,11 @@ def run(
     cassette_path: Path | None,
     context_policy: str | None,
     execution: str,
+    results_db: Path | None,
+    task_id: str,
+    arm: str,
+    seed: int,
+    manifest_id: str,
     max_steps: int,
     max_tokens: int,
     max_wallclock: float,
@@ -291,6 +373,16 @@ def run(
     _print_result(result, trace_file)
     if cassette_path is not None:
         click.echo(f"Cassette: {cassette_path}")
+    _append_result(
+        result,
+        trace_file,
+        results_db=results_db,
+        task_id=task_id,
+        arm=arm,
+        seed=seed,
+        manifest_id=manifest_id,
+        workspace=workspace_path,
+    )
     if result.stop_reason == StopReason.errored:
         _fail("episode ended errored: model adapter failed after retries (see trace)")
 
@@ -375,6 +467,7 @@ async def _live_episode(
     default=None,
     help="Context policy applied before every model call.",
 )
+@_result_options
 @_budget_options
 def replay(
     cassette: Path,
@@ -384,6 +477,11 @@ def replay(
     trace_path: Path | None,
     compare_path: Path | None,
     context_policy: str | None,
+    results_db: Path | None,
+    task_id: str,
+    arm: str,
+    seed: int,
+    manifest_id: str,
     max_steps: int,
     max_tokens: int,
     max_wallclock: float,
@@ -413,6 +511,16 @@ def replay(
         _fail(str(exc))
 
     _print_result(result, trace_file)
+    _append_result(
+        result,
+        trace_file,
+        results_db=results_db,
+        task_id=task_id,
+        arm=arm,
+        seed=seed,
+        manifest_id=manifest_id,
+        workspace=workspace_path,
+    )
     if compare_path is not None:
         divergences = compare_traces(compare_path, trace_file)
         if divergences:
