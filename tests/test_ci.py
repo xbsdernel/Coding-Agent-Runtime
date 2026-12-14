@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 
@@ -35,6 +36,31 @@ def test_ci_workflow_has_eval_gate():
     assert "test_golden_replay.py" in content
     assert "grade_micro_suite.py" in content
     assert "micro_suite_stats.json" in content
+
+
+def test_ci_installs_from_lockfile():
+    """Verify both CI jobs install pinned deps and check lock drift (ISS-051)."""
+    root = Path(__file__).resolve().parent.parent
+    content = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert content.count("pip install -r requirements.lock") == 2
+    assert content.count("pip install --no-deps -e") == 2
+    assert content.count("check_lockfile.py") == 2
+    assert 'pip install -e ".[dev]"' not in content
+
+
+def test_lockfile_satisfies_direct_dependencies():
+    sys_path_scripts = str(Path(__file__).resolve().parent.parent / "scripts")
+    added = sys_path_scripts not in sys.path
+    if added:
+        sys.path.insert(0, sys_path_scripts)
+    try:
+        from check_lockfile import check
+
+        root = Path(__file__).resolve().parent.parent
+        assert check(root) == []
+    finally:
+        if added:
+            sys.path.remove(sys_path_scripts)
 
 
 def test_pyproject_defines_ci_markers():
