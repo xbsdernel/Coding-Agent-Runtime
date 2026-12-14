@@ -27,6 +27,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from codeagent.chat_template import ToolDefinition
+from codeagent.execution import CommandExecutor, HostCommandExecutor
 from codeagent.runner import run_with_timeout
 
 __all__ = [
@@ -428,11 +429,13 @@ class CoreToolRegistry:
         max_observation_bytes: int = 16 * 1024,  # 16 KB default observation cap
         edit_format: EditFormat | str = EditFormat.SEARCH_REPLACE,
         command_timeout_s: float = 30.0,
+        executor: CommandExecutor | None = None,
     ) -> None:
         self.repo_dir = Path(repo_dir).resolve()
         self.max_observation_bytes = max_observation_bytes
         self.edit_format = EditFormat(edit_format)
         self.command_timeout_s = command_timeout_s
+        self.executor: CommandExecutor = executor or HostCommandExecutor()
         self.submitted = False
         self.submission_message: str | None = None
 
@@ -880,9 +883,9 @@ class CoreToolRegistry:
         if not command.strip():
             return self._cap_output("Error: Empty command string provided", is_error=True)
 
-        res = run_with_timeout(
+        res = self.executor.execute(
             command,
-            cwd=str(self.repo_dir),
+            cwd=self.repo_dir,
             timeout_s=self.command_timeout_s,
             max_bytes=self.max_observation_bytes,
         )
