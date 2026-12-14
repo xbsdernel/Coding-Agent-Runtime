@@ -41,7 +41,14 @@ from pathlib import Path
 # scripts/ entry points, without requiring an editable install.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from codeagent.execution import (  # noqa: E402
+    ExecutionError,
+    HostCommandExecutor,
+    SandboxCommandExecutor,
+    make_executor,
+)
 from codeagent.grader import patch_modifies_test_files  # noqa: E402
+from codeagent.sandbox import SandboxConfig  # noqa: E402
 from codeagent.stats import cluster_bootstrap_ci, pass_at_k, pass_pow_k  # noqa: E402
 
 PATCH_TYPES = ("gold", "trap")
@@ -51,8 +58,13 @@ def _run(cmd: list[str], cwd: Path, **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=False, **kwargs)
 
 
-def grade_one(suite_dir: Path, entry: dict, patch_type: str) -> str:
-    """Grade one patch of one micro-repo in isolation. Returns PASS/FAIL."""
+def grade_one(suite_dir: Path, entry: dict, patch_type: str, executor=None) -> str:
+    """Grade one patch of one micro-repo in isolation. Returns PASS/FAIL.
+
+    With a non-host `executor`, tests run through that executor's sandbox
+    boundary (ISS-048) in the disposable workspace copy; `None`/host keeps
+    the legacy trusted-host path used by library callers and unit tests.
+    """
     entry_dir = suite_dir / entry["id"]
     patch_text = (entry_dir / f"{patch_type}.patch").read_text(encoding="utf-8")
     tampered = patch_modifies_test_files(patch_text, entry["test_files"])
@@ -78,6 +90,15 @@ def grade_one(suite_dir: Path, entry: dict, patch_type: str) -> str:
             dest = work / test_file
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(entry_dir / "repo" / test_file, dest)
+        if executor is not None and not isinstance(executor, HostCommandExecutor):
+            python = "python3" if isinstance(executor, SandboxCommandExecutor) else sys.executable
+            command = f"PYTHONPATH=/workspace {python} -m pytest -q -p no:cacheprovider"
+            result = executor.execute(command, cwd=work, timeout_s=120, max_bytes=1_000_000)
+            return (
+                "PASS"
+                if (result.returncode == 0 and not result.killed and not tampered)
+                else "FAIL"
+            )
         env = os.environ.copy()
         env["PYTHONPATH"] = str(work)
         proc = _run(
@@ -89,7 +110,7 @@ def grade_one(suite_dir: Path, entry: dict, patch_type: str) -> str:
         return "PASS" if (proc.returncode == 0 and not tampered) else "FAIL"
 
 
-def grade_micro_suite(suite_dir: Path, output_csv: Path) -> list[dict[str, str]]:
+def grade_micro_suite(suite_dir: Path, output_csv: Path, executor=None) -> list[dict[str, str]]:
     """Grade every micro-repo/patch pair and write the summary CSV.
 
     Returns the rows (in CSV order). Idempotent: deterministic ordering,
@@ -99,7 +120,7 @@ def grade_micro_suite(suite_dir: Path, output_csv: Path) -> list[dict[str, str]]
     rows: list[dict[str, str]] = []
     for entry in manifest["tasks"]:
         for patch_type in PATCH_TYPES:
-            verdict = grade_one(suite_dir, entry, patch_type)
+            verdict = grade_one(suite_dir, entry, patch_type, executor=executor)
             rows.append({"repo": entry["id"], "patch_type": patch_type, "verdict": verdict})
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     tmp_csv = output_csv.with_suffix(".csv.tmp")
@@ -224,9 +245,34 @@ def main() -> None:
     parser.add_argument("--stats-seed", type=int, default=0, help="Bootstrap RNG seed")
     parser.add_argument("--stats-n-boot", type=int, default=2000, help="Bootstrap resamples")
     parser.add_argument("--stats-alpha", type=float, default=0.05, help="CI tail probability")
+    parser.add_argument(
+        "--execution",
+        choices=["auto", "sandbox", "host"],
+        default="auto",
+        help="Test execution backend. 'auto' uses the Docker sandbox when "
+        "available and fails closed otherwise; 'host' is an explicit opt-in "
+        "for trusted patches only.",
+    )
+    parser.add_argument(
+        "--sandbox-image",
+        default="python:3.12-slim",
+        help="Container image for sandboxed grading (must contain python3 + pytest)",
+    )
     args = parser.parse_args()
     suite_dir = Path(args.suite_dir)
-    rows = grade_micro_suite(suite_dir, Path(args.output))
+    try:
+        executor = make_executor(
+            args.execution,
+            suite_dir,
+            config=SandboxConfig(image=args.sandbox_image),
+        )
+    except ExecutionError as exc:
+        print(f"ERROR: {exc}")
+        raise SystemExit(1) from exc
+    try:
+        rows = grade_micro_suite(suite_dir, Path(args.output), executor=executor)
+    finally:
+        executor.close()
     summary = summarise(
         rows,
         n_boot=args.stats_n_boot,

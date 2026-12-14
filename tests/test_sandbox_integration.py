@@ -88,6 +88,29 @@ def test_sandbox_executor_no_leaked_containers(tmp_path: Path):
     assert after <= before
 
 
+def test_sandbox_candidate_escape_attempts_cannot_touch_host(tmp_path: Path):
+    """ISS-048: hostile candidate code writes only inside the disposable container."""
+    host_sentinel = tmp_path.parent / "host_escape_sentinel.txt"
+    host_sentinel.unlink(missing_ok=True)
+    executor = SandboxCommandExecutor(tmp_path)
+    try:
+        result = executor.execute(
+            "echo escaped > /tmp/container_only.txt; "
+            "echo escaped > ../host_escape_sentinel.txt; "
+            "echo inside > inside.txt",
+            cwd=tmp_path,
+            timeout_s=10,
+            max_bytes=1024,
+        )
+    finally:
+        executor.close()
+    assert result.returncode == 0
+    # Inside the bind-mounted workspace: visible on host (by design).
+    assert (tmp_path / "inside.txt").exists()
+    # Outside /workspace in the container: never reaches the host.
+    assert not host_sentinel.exists()
+
+
 def test_sandbox_executor_network_disabled(tmp_path: Path):
     executor = SandboxCommandExecutor(tmp_path)
     try:

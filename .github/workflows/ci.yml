@@ -72,5 +72,7 @@ jobs:
           pytest -q tests/test_golden_replay.py -p no:cacheprovider
 
       - name: Micro-suite gold/trap grading gate
+        # Trusted hand-authored gold/trap patches only; sandboxed candidate
+        # grading is covered by the docker-marked tests (ISS-048).
         run: |
-          python scripts/grade_micro_suite.py --suite-dir micro_suite --output reports/micro_suite_results.csv --stats-output reports/micro_suite_stats.json
+          python scripts/grade_micro_suite.py --suite-dir micro_suite --output reports/micro_suite_results.csv --stats-output reports/micro_suite_stats.json --execution host

@@ -317,6 +317,52 @@ def test_replay_invalid_config_exits_cleanly(tmp_path: Path):
     assert "Traceback" not in result.output
 
 
+def test_config_verify_hook_runs_after_edit_via_shared_executor(tmp_path: Path):
+    """ISS-048: CLI shares the episode executor with VerifyHook."""
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    cfg_path = _write_config(
+        tmp_path,
+        hooks_enabled=["verify"],
+        tools_enabled=["view", "search", "edit", "run", "submit"],
+    )
+    contents = [
+        '<tool_call>\n{"name": "edit", "arguments": {"path": "a.py", '
+        '"old_str": "x = 1", "new_str": "x = 2"}}\n</tool_call>',
+        '<tool_call>\n{"name": "submit", "arguments": {"message": "done"}}\n</tool_call>',
+    ]
+
+    class SeqAdapter:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.contents = list(contents)
+
+        async def complete(self, messages: Any) -> ModelResponse:
+            return ModelResponse(content=self.contents.pop(0), prompt_tokens=5, completion_tokens=2)
+
+    trace = tmp_path / "t.jsonl"
+    with patch("codeagent.cli.HttpModelAdapter", SeqAdapter):
+        result = CliRunner().invoke(
+            main,
+            [
+                "run",
+                "--prompt",
+                "fix",
+                "--workspace",
+                str(tmp_path),
+                "--trace",
+                str(trace),
+                "--execution",
+                "host",
+                "--experiment-config",
+                str(cfg_path),
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert "Stop reason: submitted" in result.output
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "x = 2\n"
+    events_text = trace.read_text(encoding="utf-8")
+    assert '"hook":"verify"' in events_text
+
+
 def test_unknown_tool_in_config_exits_cleanly(tmp_path: Path):
     cfg_path = _write_config(tmp_path, tools_enabled=["explode"])
     result = CliRunner().invoke(

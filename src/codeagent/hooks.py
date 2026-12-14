@@ -19,14 +19,20 @@ conditions and never change the stop reason themselves.
 from __future__ import annotations
 
 import re
+import shlex
+import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from codeagent.chat_template import tokenize_chatml
+from codeagent.execution import SandboxCommandExecutor
 from codeagent.grader import patch_modifies_test_files, strip_test_modifications
 from codeagent.runner import run_with_timeout
+
+if TYPE_CHECKING:
+    from codeagent.execution import CommandExecutor
 
 _PLAN_PATTERN = re.compile(r"<plan>\s*(.*?)\s*</plan>", re.DOTALL)
 
@@ -74,24 +80,62 @@ class VerifyHook:
     """Runs a verification command in a workspace and reports PASS/FAIL."""
 
     def __init__(
-        self, argv: list[str], *, timeout_s: float = 30.0, max_output_bytes: int = 4000
+        self,
+        argv: list[str],
+        *,
+        timeout_s: float = 30.0,
+        max_output_bytes: int = 4000,
+        executor: CommandExecutor | None = None,
     ) -> None:
         if not argv:
             raise ValueError("argv must not be empty")
         self.argv = list(argv)
         self.timeout_s = timeout_s
         self.max_output_bytes = max_output_bytes
+        # When set, verification runs through this executor (the same
+        # sandbox boundary as the episode) instead of on the host (ISS-048).
+        # None preserves the legacy trusted-host behaviour for library use.
+        self.executor = executor
+
+    def _argv_for_executor(self) -> list[str]:
+        """Translate a host argv for container execution (sys.executable -> python3)."""
+        if isinstance(self.executor, SandboxCommandExecutor) and self.argv[0] == sys.executable:
+            return ["python3", *self.argv[1:]]
+        return list(self.argv)
 
     def run(self, workspace: Path | str) -> HookResult:
         """Execute the verification command; never raises for command failures."""
-        result = run_with_timeout(
-            self.argv,
-            cwd=str(workspace),
-            timeout_s=self.timeout_s,
-            max_bytes=self.max_output_bytes,
-        )
-        text = (result.stdout + result.stderr).decode("utf-8", errors="replace").strip()
-        passed = result.returncode == 0 and not result.killed
+        stdout: bytes
+        stderr: bytes
+        returncode: int
+        killed: bool
+        truncated: bool
+        if self.executor is not None:
+            exec_result = self.executor.execute(
+                shlex.join(self._argv_for_executor()),
+                cwd=Path(workspace),
+                timeout_s=self.timeout_s,
+                max_bytes=self.max_output_bytes,
+            )
+            stdout = exec_result.stdout
+            stderr = exec_result.stderr
+            returncode = exec_result.returncode
+            killed = exec_result.killed
+            truncated = exec_result.truncated
+        else:
+            host_result = run_with_timeout(
+                self.argv,
+                cwd=str(workspace),
+                timeout_s=self.timeout_s,
+                max_bytes=self.max_output_bytes,
+            )
+            stdout = host_result.stdout
+            stderr = host_result.stderr
+            returncode = host_result.returncode
+            killed = host_result.killed
+            truncated = host_result.truncated
+        text = (stdout + stderr).decode("utf-8", errors="replace").strip()
+        passed = returncode == 0 and not killed
         verdict = "PASS" if passed else "FAIL"
         output = f"verification {verdict}: {' '.join(self.argv)}\n{text}".strip()
         return HookResult(
@@ -101,9 +145,10 @@ class VerifyHook:
             is_error=not passed,
             token_cost=len(tokenize_chatml(output)),
             metadata={
-                "returncode": result.returncode,
-                "killed": result.killed,
-                "truncated": result.truncated,
+                "returncode": returncode,
+                "killed": killed,
+                "truncated": truncated,
+                "sandboxed": isinstance(self.executor, SandboxCommandExecutor),
             },
         )
 
