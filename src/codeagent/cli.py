@@ -644,9 +644,18 @@ async def _live_episode(
     default=None,
     help="Context policy applied before every model call.",
 )
+@click.option(
+    "--experiment-config",
+    "experiment_config_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSON ExperimentConfig file; explicit CLI flags override it.",
+)
 @_result_options
 @_budget_options
+@click.pass_context
 def replay(
+    ctx: click.Context,
     cassette: Path,
     workspace: Path,
     prompt: str,
@@ -659,6 +668,7 @@ def replay(
     arm: str,
     seed: int,
     manifest_id: str,
+    experiment_config_path: Path | None,
     max_steps: int,
     max_tokens: int,
     max_wallclock: float,
@@ -668,6 +678,31 @@ def replay(
     workspace_path = Path(workspace).resolve()
     if not workspace_path.is_dir():
         _fail(f"workspace is not a directory: {workspace_path}")
+    try:
+        resolved = _resolve_experiment_config(
+            ctx,
+            experiment_config_path,
+            workspace_path,
+            {
+                "max_steps": max_steps,
+                "max_tokens": max_tokens,
+                "max_wallclock": max_wallclock,
+                "max_cost": max_cost,
+                "context_policy": context_policy,
+                "seed": seed,
+            },
+        )
+    except ValueError as exc:
+        _fail(str(exc))
+    config_hash = resolved.config_hash
+    max_steps = resolved.values["max_steps"]
+    max_tokens = resolved.values["max_tokens"]
+    max_wallclock = resolved.values["max_wallclock"]
+    max_cost = resolved.values["max_cost"]
+    context_policy = resolved.values["context_policy"]
+    seed = resolved.values["seed"]
+    if resolved.config is not None:
+        click.echo(f"Experiment: {resolved.config.experiment_id} (config hash: {config_hash})")
     trace_file = Path(trace_path) if trace_path else Path("traces") / f"{run_id}.jsonl"
     budget = _make_budget(max_steps, max_tokens, max_wallclock, max_cost)
     writer = TraceWriter(trace_file)
@@ -697,6 +732,7 @@ def replay(
         seed=seed,
         manifest_id=manifest_id,
         workspace=workspace_path,
+        config_hash=config_hash,
     )
     if compare_path is not None:
         divergences = compare_traces(compare_path, trace_file)
