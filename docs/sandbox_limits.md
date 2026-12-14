@@ -71,25 +71,23 @@ cfg = ExperimentConfig(
 hashed into `config_hash`).  `SandboxConfig` is the runtime object passed to
 `DockerSandbox`; it may carry additional transient settings (image name, user).
 
-The recommended pattern is to construct a `SandboxConfig` from `SandboxLimits`
-at run time:
+Use `sandbox_limits_to_config` (ISS-043) — the single supported mapping,
+also applied automatically by `codeagent run --experiment-config`:
 
 ```python
-from codeagent.sandbox import DockerSandbox, SandboxConfig
-from codeagent.schemas import SandboxLimits
+from codeagent.sandbox import DockerSandbox, sandbox_limits_to_config
 
-limits: SandboxLimits = cfg.sandbox_limits  # from ExperimentConfig
-sandbox_cfg = SandboxConfig(
-    image="python:3.12-slim",
-    memory_limit_mb=limits.memory_limit_mb,
-    cpu_quota=limits.cpu_quota_us,
-    pids_limit=limits.pids_limit,
-    network_disabled=limits.network_disabled,
-    no_new_privileges=limits.no_new_privileges,
-)
+sandbox_cfg = sandbox_limits_to_config(cfg.sandbox_limits)
 with DockerSandbox(sandbox_cfg) as sb:
     result = sb.exec(["python", "solution.py"])
 ```
+
+`codeagent run --experiment-config FILE.json` loads an `ExperimentConfig`;
+explicit CLI flags override file values, the computed config hash is
+printed and persisted in result rows, `hooks_enabled` supports `plan` /
+`verify` (default `pytest -q`; `tamper` is rejected loudly because it needs
+protected test files unknown to the CLI), and `tools_enabled` is enforced
+as a registry allow-list (unknown tool names are rejected).
 
 ---
 

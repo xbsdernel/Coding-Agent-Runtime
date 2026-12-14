@@ -182,6 +182,11 @@ codeagent view-trace --trace traces/run.jsonl --output reports/run.md
 `--max-wallclock`, `--max-cost`) and `--context-policy`
 (`full_history` / `rolling_masking` / `chunked_masking`).
 
+`codeagent run --experiment-config FILE.json` freezes an
+`ExperimentConfig` (budgets, sampling, context policy, sandbox limits,
+hooks/tools) with explicit flags overriding file values; the config hash
+is printed and persisted in result rows.
+
 `run`/`replay --results-db PATH --task-id ID --arm LABEL --seed N
 --manifest-id ID` append one `ResultRow` per episode to a DuckDB result
 store (`submitted→pass`, `errored→error`, otherwise `fail`), including
