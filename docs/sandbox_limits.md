@@ -135,3 +135,31 @@ pytest -m docker tests/test_sandbox_integration.py
 
 They verify echo/stderr separation, bind-mount writes, timeout kills, and
 `network_disabled`. CI's fast suite deselects them by design.
+
+---
+
+## Security boundary for candidate code (ISS-048)
+
+Candidate-generated code is untrusted in **all** execution paths — the
+agent `run` tool, grading, and verification — and runs inside one boundary:
+
+- Writes inside the container's writable layer are disposable and never
+  reach the host. The **only** host-visible write surface is the single
+  bind-mounted workspace copy (`/workspace`, read-write) created for that
+  episode/grade. Nothing else from the host is mounted — no Docker socket,
+  no home directory, no repository root beyond the copy.
+- `network_disabled=True`, `no_new_privileges=True`, non-root container
+  user (aligned to host uid/gid on POSIX), memory/CPU/PID limits from
+  `SandboxConfig`, in-container timeouts, and output caps apply uniformly.
+- `grade_instance`, `scripts/grade_micro_suite.py` (`--execution`), the
+  agent loop's `run` tool, and `VerifyHook` (via the shared episode
+  executor) all route through `CommandExecutor`. `auto` fails closed when
+  Docker is unavailable; `host` execution is an explicit trusted-only
+  opt-in, never a silent fallback.
+
+Sandboxed grading requires a container image containing `python3` and
+`pytest` (`--sandbox-image`); the default `python:3.12-slim` does not ship
+pytest, and network-disabled containers cannot pip-install at run time.
+The CI eval-gate therefore grades the trusted, hand-authored micro-suite
+patches with `--execution host` and relies on the `docker`-marked tests
+for sandbox-path verification.
