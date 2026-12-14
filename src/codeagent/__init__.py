@@ -1,5 +1,6 @@
 """Coding-Agent Runtime — autonomous code-repair agent framework."""
 
+from codeagent.adapters import HttpModelAdapter
 from codeagent.agent_loop import (
     AgentLoop,
     EpisodeResult,
@@ -147,6 +148,7 @@ __all__ = [
     "GradingResult",
     "HookResult",
     "HookRunner",
+    "HttpModelAdapter",
     "ImageBuildMetrics",
     "LoopState",
     "McNemarResult",
@@ -216,6 +218,7 @@ __all__ = [
     "pass_pow_k",
     "patch_modifies_test_files",
     "prefix_is_stable",
+    "record_response",
     "render_markdown",
     "rendered_prompt",
     "run_with_timeout",

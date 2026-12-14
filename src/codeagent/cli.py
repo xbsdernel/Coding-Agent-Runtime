@@ -2,12 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
-import sys
+import uuid
+from pathlib import Path
+from typing import Any, NoReturn
 
 import click
 
 from codeagent import __version__
+from codeagent.adapters import HttpModelAdapter
+from codeagent.agent_loop import AgentLoop, EpisodeResult
+from codeagent.chat_template import ChatMessage
+from codeagent.client import AsyncChatClient, ChatClientError
+from codeagent.context import ContextPolicy
+from codeagent.replay import (
+    Cassette,
+    ReplayDivergenceError,
+    ReplayModel,
+    compare_traces,
+)
+from codeagent.schemas import BudgetSpec, StopReason
+from codeagent.tools import CoreToolRegistry
+from codeagent.trace import TraceWriter
+from codeagent.viewer import load_trace, render_markdown
 
 
 def _git_describe() -> str:
@@ -32,11 +50,11 @@ def _git_describe() -> str:
         return "unknown"
 
 
-def _is_dirty() -> bool:
-    """Return True if the git working tree has uncommitted or untracked changes."""
+def _is_dirty(path: Path | str = ".") -> bool:
+    """Return True if ``path`` is a git tree with uncommitted/untracked changes."""
     try:
         result = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "-C", str(path), "status", "--porcelain"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -48,12 +66,67 @@ def _is_dirty() -> bool:
         return False
 
 
+def _default_run_id() -> str:
+    return f"run-{uuid.uuid4().hex[:8]}"
+
+
+def _budget_options(f: Any) -> Any:
+    """Shared budget flags for `run` and `replay`."""
+    f = click.option("--max-steps", type=click.IntRange(min=1), default=20, show_default=True)(f)
+    f = click.option(
+        "--max-tokens",
+        type=click.IntRange(min=1),
+        default=100_000,
+        show_default=True,
+        help="Cumulative prompt + completion tokens.",
+    )(f)
+    f = click.option(
+        "--max-wallclock",
+        type=click.FloatRange(min=1.0),
+        default=600.0,
+        show_default=True,
+        help="Wall-clock budget in seconds.",
+    )(f)
+    f = click.option(
+        "--max-cost",
+        type=click.FloatRange(min=0.001),
+        default=5.0,
+        show_default=True,
+        help="Cumulative cost budget in USD.",
+    )(f)
+    return f
+
+
+def _make_budget(
+    max_steps: int, max_tokens: int, max_wallclock: float, max_cost: float
+) -> BudgetSpec:
+    return BudgetSpec(
+        max_steps=max_steps,
+        max_tokens=max_tokens,
+        max_wallclock_s=max_wallclock,
+        max_cost_usd=max_cost,
+    )
+
+
+def _print_result(result: EpisodeResult, trace_path: Path) -> None:
+    click.echo(f"Run: {result.run_id}")
+    click.echo(f"Stop reason: {result.stop_reason.value}")
+    click.echo(f"Steps: {result.steps_used}")
+    click.echo(f"Tokens: prompt {result.prompt_tokens}, completion {result.completion_tokens}")
+    click.echo(f"Cost: ${result.cost_usd:.6f}")
+    click.echo(f"Trace: {trace_path}")
+
+
+def _fail(message: str) -> NoReturn:
+    click.secho(f"ERROR: {message}", fg="red", err=True)
+    raise SystemExit(1)
+
+
 def _version_callback(ctx: click.Context, param: click.Parameter, value: bool) -> None:
     """Print version with full git describe stamping and exit."""
     if not value or ctx.resilient_parsing:
         return
-    desc = _git_describe()
-    click.echo(f"codeagent {__version__} ({desc})")
+    click.echo(f"codeagent {__version__} ({_git_describe()})")
     ctx.exit()
 
 
@@ -78,13 +151,277 @@ def info() -> None:
 
 
 @main.command()
-def run() -> None:
-    """Execute an agent episode (placeholder)."""
-    if _is_dirty():
+@click.option("--prompt", required=True, help="Task prompt for the episode.")
+@click.option(
+    "--workspace",
+    default=".",
+    show_default=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Repository/workspace the tools operate on.",
+)
+@click.option(
+    "--base-url",
+    default="http://127.0.0.1:8000",
+    show_default=True,
+    envvar="CODEAGENT_BASE_URL",
+    help="OpenAI-compatible server base URL.",
+)
+@click.option(
+    "--model",
+    default="model",
+    show_default=True,
+    envvar="CODEAGENT_MODEL",
+    help="Model name sent to the server.",
+)
+@click.option("--temperature", type=click.FloatRange(min=0.0), default=0.0, show_default=True)
+@click.option(
+    "--cost-per-1k-prompt",
+    type=click.FloatRange(min=0.0),
+    default=0.0,
+    show_default=True,
+    help="USD per 1k prompt tokens (0 disables cost tracking).",
+)
+@click.option(
+    "--cost-per-1k-completion",
+    type=click.FloatRange(min=0.0),
+    default=0.0,
+    show_default=True,
+    help="USD per 1k completion tokens (0 disables cost tracking).",
+)
+@click.option("--run-id", default=None, help="Run identifier (default: generated).")
+@click.option(
+    "--trace",
+    "trace_path",
+    default=None,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="JSONL trace output (default: traces/<run-id>.jsonl).",
+)
+@click.option(
+    "--cassette",
+    "cassette_path",
+    default=None,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Record model responses to this cassette JSON file.",
+)
+@click.option(
+    "--context-policy",
+    type=click.Choice([p.value for p in ContextPolicy]),
+    default=None,
+    help="Context policy applied before every model call.",
+)
+@_budget_options
+def run(
+    prompt: str,
+    workspace: Path,
+    base_url: str,
+    model: str,
+    temperature: float,
+    cost_per_1k_prompt: float,
+    cost_per_1k_completion: float,
+    run_id: str | None,
+    trace_path: Path | None,
+    cassette_path: Path | None,
+    context_policy: str | None,
+    max_steps: int,
+    max_tokens: int,
+    max_wallclock: float,
+    max_cost: float,
+) -> None:
+    """Execute one agent episode against a live chat-completions server."""
+    workspace_path = Path(workspace).resolve()
+    if not workspace_path.is_dir():
+        _fail(f"workspace is not a directory: {workspace_path}")
+    if _is_dirty(workspace_path):
         click.secho("ERROR: Refusing to run on a dirty working tree.", fg="red", err=True)
         click.echo("Commit or stash your changes first.", err=True)
-        sys.exit(1)
-    click.echo("Agent run — not yet implemented.")
+        raise SystemExit(1)
+
+    run_id = run_id or _default_run_id()
+    trace_file = Path(trace_path) if trace_path else Path("traces") / f"{run_id}.jsonl"
+    budget = _make_budget(max_steps, max_tokens, max_wallclock, max_cost)
+    writer = TraceWriter(trace_file)
+
+    try:
+        with writer:
+            result = asyncio.run(
+                _live_episode(
+                    prompt=prompt,
+                    workspace=workspace_path,
+                    base_url=base_url,
+                    model=model,
+                    temperature=temperature,
+                    cost_per_1k_prompt=cost_per_1k_prompt,
+                    cost_per_1k_completion=cost_per_1k_completion,
+                    budget=budget,
+                    writer=writer,
+                    run_id=run_id,
+                    cassette_path=cassette_path,
+                    context_policy=context_policy,
+                )
+            )
+    except (ChatClientError, OSError, ReplayDivergenceError) as exc:
+        _fail(str(exc))
+
+    _print_result(result, trace_file)
+    if cassette_path is not None:
+        click.echo(f"Cassette: {cassette_path}")
+    if result.stop_reason == StopReason.errored:
+        _fail("episode ended errored: model adapter failed after retries (see trace)")
+
+
+async def _live_episode(
+    *,
+    prompt: str,
+    workspace: Path,
+    base_url: str,
+    model: str,
+    temperature: float,
+    cost_per_1k_prompt: float,
+    cost_per_1k_completion: float,
+    budget: BudgetSpec,
+    writer: TraceWriter,
+    run_id: str,
+    cassette_path: Path | None,
+    context_policy: str | None,
+) -> EpisodeResult:
+    """Run one live episode, optionally recording model responses."""
+    cassette = Cassette(run_id=run_id) if cassette_path is not None else None
+    async with AsyncChatClient(base_url=base_url) as client:
+        adapter = HttpModelAdapter(
+            client,
+            model,
+            temperature=temperature,
+            cost_per_1k_prompt=cost_per_1k_prompt,
+            cost_per_1k_completion=cost_per_1k_completion,
+            cassette=cassette,
+        )
+        loop = AgentLoop(
+            budget=budget,
+            model=adapter,
+            tools=CoreToolRegistry(workspace),
+            trace_writer=writer,
+            run_id=run_id,
+            workspace=workspace,
+            context_policy=context_policy,
+        )
+        result = await loop.run([ChatMessage(role="user", content=prompt)])
+    if cassette is not None and cassette_path is not None:
+        cassette.save(cassette_path)
+    return result
+
+
+@main.command()
+@click.option(
+    "--cassette",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Cassette produced by `codeagent run --cassette`.",
+)
+@click.option(
+    "--workspace",
+    default=".",
+    show_default=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Workspace tools execute against (use a pristine copy).",
+)
+@click.option("--prompt", default="fix it", show_default=True, help="Task prompt.")
+@click.option("--run-id", default="replay", show_default=True)
+@click.option(
+    "--trace",
+    "trace_path",
+    default=None,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Replay trace output (default: traces/<run-id>.jsonl).",
+)
+@click.option(
+    "--compare",
+    "compare_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Recorded trace to diff against; exits 1 on any divergence.",
+)
+@click.option(
+    "--context-policy",
+    type=click.Choice([p.value for p in ContextPolicy]),
+    default=None,
+    help="Context policy applied before every model call.",
+)
+@_budget_options
+def replay(
+    cassette: Path,
+    workspace: Path,
+    prompt: str,
+    run_id: str,
+    trace_path: Path | None,
+    compare_path: Path | None,
+    context_policy: str | None,
+    max_steps: int,
+    max_tokens: int,
+    max_wallclock: float,
+    max_cost: float,
+) -> None:
+    """Replay a recorded cassette through the agent loop (no model server)."""
+    workspace_path = Path(workspace).resolve()
+    if not workspace_path.is_dir():
+        _fail(f"workspace is not a directory: {workspace_path}")
+    trace_file = Path(trace_path) if trace_path else Path("traces") / f"{run_id}.jsonl"
+    budget = _make_budget(max_steps, max_tokens, max_wallclock, max_cost)
+    writer = TraceWriter(trace_file)
+    try:
+        loaded = Cassette.load(cassette)
+        loop = AgentLoop(
+            budget=budget,
+            model=ReplayModel(loaded),
+            tools=CoreToolRegistry(workspace_path),
+            trace_writer=writer,
+            run_id=run_id,
+            workspace=workspace_path,
+            context_policy=context_policy,
+        )
+        with writer:
+            result = asyncio.run(loop.run([ChatMessage(role="user", content=prompt)]))
+    except (ReplayDivergenceError, ValueError, OSError) as exc:
+        _fail(str(exc))
+
+    _print_result(result, trace_file)
+    if compare_path is not None:
+        divergences = compare_traces(compare_path, trace_file)
+        if divergences:
+            for divergence in divergences:
+                click.echo(
+                    f"divergence at event {divergence.index}: {divergence.field}: "
+                    f"expected {divergence.expected!r}, got {divergence.actual!r}"
+                )
+            click.secho(f"REPLAY DIVERGED: {len(divergences)} difference(s).", fg="red", err=True)
+            raise SystemExit(1)
+        click.echo("Replay matches recorded trace: 0 divergences.")
+
+
+@main.command(name="view-trace")
+@click.option(
+    "--trace",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSONL trace to render.",
+)
+@click.option(
+    "--output",
+    default=None,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write Markdown here (default: stdout).",
+)
+def view_trace(trace: Path, output: Path | None) -> None:
+    """Render a trace as a Markdown step/context report."""
+    try:
+        markdown = render_markdown(load_trace(trace))
+    except (ValueError, OSError) as exc:
+        _fail(str(exc))
+    if output is None:
+        click.echo(markdown, nl=False)
+    else:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(markdown, encoding="utf-8")
+        click.echo(f"Trace report written to {output}")
 
 
 if __name__ == "__main__":

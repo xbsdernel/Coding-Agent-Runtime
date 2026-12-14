@@ -105,20 +105,29 @@
 ## Project Structure
 
 ```
-├── docs/
-│   └── decisions/           # Architecture Decision Records
-├── experiments/             # Experiment notes (hypothesis → result)
-├── reports/                 # Benchmark outputs and analysis
-├── scripts/                 # Server launch, reproduction, demo
-├── src/
-│   └── codeagent/
-│       ├── __init__.py      # Package version
-│       ├── cli.py           # Click CLI entry point
-│       └── schemas.py       # Frozen Pydantic schemas
-├── tests/
-│   ├── test_cli.py
-│   └── test_schemas.py
-└── pyproject.toml
+docs/                    # Loop, replay, context-policy, hooks, statistics docs
+docs/decisions/          # Architecture Decision Records
+experiments/             # Experiment notes (hypothesis → result)
+reports/                 # Benchmark outputs and analysis
+scripts/                 # Server launch, grading, trace viewer, reproduction
+src/codeagent/
+    adapters.py          # HTTP model adapter (+ cassette recording)
+    agent_loop.py        # Agent-loop FSM, context policies, hooks
+    cli.py               # Click CLI: run / replay / view-trace
+    client.py            # Async chat-completions client with retries
+    context.py           # Cache-aware context policies
+    grader.py            # Patch grading and tamper defense
+    hooks.py             # Plan / verify / tamper hooks
+    replay.py            # Cassettes, replay model, divergence reporting
+    runner.py            # Bounded process runner
+    sandbox.py           # Docker sandbox wrapper
+    schemas.py           # Frozen Pydantic schemas
+    stats.py             # pass@k, pass^k, bootstrap CI, McNemar
+    tools.py             # view / search / edit / run / submit / patch / outline
+    trace.py             # Append-only JSONL trace writer/reader
+    viewer.py            # Trace step/context report
+tests/                   # Unit, integration, and CLI tests
+pyproject.toml
 ```
 
 ---
@@ -146,6 +155,33 @@ codeagent --version
 pytest -q
 ```
 
+### Run an episode
+
+```bash
+# Live run against an OpenAI-compatible server; optionally record a cassette.
+codeagent run \
+  --prompt "Fix the failing test in calc.py" \
+  --workspace ./scratch_repo \
+  --base-url http://127.0.0.1:8000 \
+  --model qwen2.5-coder-7b \
+  --trace traces/run.jsonl \
+  --cassette traces/run.cassette.json
+
+# Replay the recording with no model server; diff against the original trace.
+codeagent replay \
+  --cassette traces/run.cassette.json \
+  --workspace ./scratch_repo_copy \
+  --trace traces/replay.jsonl \
+  --compare traces/run.jsonl
+
+# Render the step/context report.
+codeagent view-trace --trace traces/run.jsonl --output reports/run.md
+```
+
+`run` and `replay` share budget flags (`--max-steps`, `--max-tokens`,
+`--max-wallclock`, `--max-cost`) and `--context-policy`
+(`full_history` / `rolling_masking` / `chunked_masking`).
+
 ---
 
 ## Experimental Workflow & Research Standards
@@ -158,14 +194,14 @@ pytest -q
 
 ## Roadmap
 
-Development follows a staged 7-phase plan across 58 implementation issues:
+Development follows a staged 7-phase plan:
 
 | Phase | Focus | Status |
 |---|---|---|
-| P0 | Project scaffold, schemas, CI | 🟡 In progress |
-| P1 | Model server, sandbox, tools, micro-suite | ⬜ Planned |
-| P2 | Agent loop, replay, context policies, hooks | ⬜ Planned |
-| P3 | Statistics, cost model, result store, CI gate | ⬜ Planned |
+| P0 | Project scaffold, schemas, CI | ✅ Done |
+| P1 | Model server, sandbox, tools, micro-suite | ✅ Done |
+| P2 | Agent loop, replay, context policies, hooks | ✅ Done |
+| P3 | Statistics, cost model, result store, CI gate | 🟡 In progress (statistics done) |
 | P4 | Pilot, hardening, pre-registration | ⬜ Planned |
 | P5 | Screening, main experiments, cost validation | ⬜ Planned |
 | P6–P7 | Analysis, reporting, optional stretches | ⬜ Planned |
