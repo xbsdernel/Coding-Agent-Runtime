@@ -91,6 +91,7 @@ class ModelResponse:
     content: str = ""
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_tokens: int = 0
     cost_usd: float = 0.0
 
 
@@ -117,6 +118,7 @@ class EpisodeResult(BaseModel):
     steps_used: int = Field(default=0, ge=0)
     prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
+    cached_tokens: int = Field(default=0, ge=0)
     cost_usd: float = Field(default=0.0, ge=0.0)
     wallclock_s: float = Field(default=0.0, ge=0.0)
 
@@ -186,6 +188,7 @@ class AgentLoop:
         self._step = 0
         self._prompt_tokens = 0
         self._completion_tokens = 0
+        self._cached_tokens = 0
         self._cost_usd = 0.0
         self._started_at = 0.0
 
@@ -297,6 +300,7 @@ class AgentLoop:
             steps_used=self._step,
             prompt_tokens=self._prompt_tokens,
             completion_tokens=self._completion_tokens,
+            cached_tokens=self._cached_tokens,
             cost_usd=self._cost_usd,
             wallclock_s=max(0.0, self.clock() - self._started_at),
         )
@@ -334,6 +338,7 @@ class AgentLoop:
                 {"attempt": attempt},
                 prompt_tokens=response.prompt_tokens,
                 completion_tokens=response.completion_tokens,
+                cached_tokens=max(0, min(response.cached_tokens, response.prompt_tokens)),
             )
             return response
         _ = last_error
@@ -398,6 +403,7 @@ class AgentLoop:
             self._step += 1
             self._prompt_tokens += response.prompt_tokens
             self._completion_tokens += response.completion_tokens
+            self._cached_tokens += max(0, min(response.cached_tokens, response.prompt_tokens))
             self._cost_usd += response.cost_usd
 
             reason = self._budget_stop()

@@ -113,7 +113,10 @@ def _print_result(result: EpisodeResult, trace_path: Path) -> None:
     click.echo(f"Run: {result.run_id}")
     click.echo(f"Stop reason: {result.stop_reason.value}")
     click.echo(f"Steps: {result.steps_used}")
-    click.echo(f"Tokens: prompt {result.prompt_tokens}, completion {result.completion_tokens}")
+    click.echo(
+        f"Tokens: prompt {result.prompt_tokens} (cached {result.cached_tokens}), "
+        f"completion {result.completion_tokens}"
+    )
     click.echo(f"Cost: ${result.cost_usd:.6f}")
     click.echo(f"Trace: {trace_path}")
 
@@ -189,6 +192,12 @@ def info() -> None:
     show_default=True,
     help="USD per 1k completion tokens (0 disables cost tracking).",
 )
+@click.option(
+    "--cost-per-1k-cached",
+    type=click.FloatRange(min=0.0),
+    default=None,
+    help="USD per 1k cached prompt tokens (default: same as prompt rate).",
+)
 @click.option("--run-id", default=None, help="Run identifier (default: generated).")
 @click.option(
     "--trace",
@@ -227,6 +236,7 @@ def run(
     temperature: float,
     cost_per_1k_prompt: float,
     cost_per_1k_completion: float,
+    cost_per_1k_cached: float | None,
     run_id: str | None,
     trace_path: Path | None,
     cassette_path: Path | None,
@@ -266,6 +276,7 @@ def run(
                     temperature=temperature,
                     cost_per_1k_prompt=cost_per_1k_prompt,
                     cost_per_1k_completion=cost_per_1k_completion,
+                    cost_per_1k_cached=cost_per_1k_cached,
                     budget=budget,
                     writer=writer,
                     run_id=run_id,
@@ -299,6 +310,7 @@ async def _live_episode(
     cassette_path: Path | None,
     context_policy: str | None,
     executor: Any = None,
+    cost_per_1k_cached: float | None = None,
 ) -> EpisodeResult:
     """Run one live episode, optionally recording model responses."""
     cassette = Cassette(run_id=run_id) if cassette_path is not None else None
@@ -309,6 +321,7 @@ async def _live_episode(
             temperature=temperature,
             cost_per_1k_prompt=cost_per_1k_prompt,
             cost_per_1k_completion=cost_per_1k_completion,
+            cost_per_1k_cached_prompt=cost_per_1k_cached,
             cassette=cassette,
         )
         loop = AgentLoop(

@@ -4,6 +4,25 @@
 Everything is pure Python (no NumPy/SciPy), seeded, and deterministic so
 CI can check parity with hand-computed values.
 
+## Cache-aware cost model (ISS-038)
+
+`codeagent.cost.CostRates` prices an episode by splitting prompt tokens
+into cached and uncached portions:
+
+```
+cost = uncached/1000 * input_per_1k
+     + cached/1000   * cached_input_per_1k
+     + completion/1000 * output_per_1k
+```
+
+`cached_input_per_1k` defaults to `input_per_1k`, so the historical flat
+pricing is reproduced when no cache rate is configured. Cached tokens are
+clamped to `[0, prompt_tokens]`. `HttpModelAdapter` extracts them from
+OpenAI (`prompt_tokens_details.cached_tokens`) and DeepSeek
+(`prompt_cache_hit_tokens`) usage payloads, `AgentLoop` accumulates them
+into `EpisodeResult.cached_tokens` and the `model_response` trace event,
+and `codeagent run --cost-per-1k-cached` sets the cached rate.
+
 ## `pass@k`
 
 For a task with `n` samples, `c` of which pass, the unbiased estimator is

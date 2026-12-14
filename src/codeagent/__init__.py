@@ -35,6 +35,7 @@ from codeagent.context import (
     prefix_is_stable,
     rendered_prompt,
 )
+from codeagent.cost import CostRates
 from codeagent.execution import (
     CommandExecutor,
     CommandResult,
@@ -148,6 +149,7 @@ __all__ = [
     "ContextPolicy",
     "ContextSavings",
     "CoreToolRegistry",
+    "CostRates",
     "Divergence",
     "DockerSandbox",
     "EDIT_FILE_TOOL",
