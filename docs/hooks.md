@@ -61,3 +61,33 @@ what counts as a grader-owned test file.
 
 Optional hooks that were not configured return `None`, which lets the same
 driver code run with and without verification.
+
+## AgentLoop integration (ISS-033)
+
+Pass the runner to the loop:
+
+```python
+loop = AgentLoop(
+    budget=budget,
+    model=model,
+    tools=registry,
+    trace_writer=writer,
+    run_id="run-1",
+    workspace=workspace,
+    hook_runner=HookRunner(
+        verify=VerifyHook(["python", "-m", "pytest", "-q"]),
+        tamper=TamperHook(task.test_files),
+    ),
+)
+```
+
+The loop then:
+
+- traces the first plan as a `plan` event after each model turn;
+- checks every `patch` tool call with `TamperHook` **before** execution —
+  a flagged patch never reaches the registry and becomes an error
+  observation, so tampering fails closed;
+- runs `VerifyHook` after a successful `edit`/`patch` and appends the
+  PASS/FAIL observation to the transcript (traced as `hook_result`).
+
+Without a `HookRunner` the loop behaves exactly as before.

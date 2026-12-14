@@ -65,6 +65,8 @@ class EventKind(StrEnum):
     tool_result = "tool_result"
     state_change = "state_change"
     plan = "plan"
+    hook_result = "hook_result"
+    context_policy = "context_policy"
     error = "error"
 
 

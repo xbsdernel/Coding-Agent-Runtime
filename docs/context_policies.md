@@ -33,3 +33,25 @@ print(savings.policy_tokens, savings.full_tokens, savings.savings_ratio)
 
 `context_tokens()` counts ChatML tokens via `tokenize_chatml`, making the
 comparison independent of the model backend.
+
+## AgentLoop integration (ISS-033)
+
+```python
+loop = AgentLoop(
+    budget=budget,
+    model=model,
+    tools=registry,
+    trace_writer=writer,
+    run_id="run-1",
+    context_policy=ContextPolicy.chunked_masking,
+    context_keep_last=3,
+    context_chunk_size=4,
+)
+```
+
+The policy is applied before every model call. Stored history remains
+append-only — only the messages sent to the adapter are rewritten — and
+each call writes a `context_policy` trace event with the policy name,
+number of masked messages, and `full_tokens`/`prompt_tokens` so a trace
+viewer can show the saving per step. The default (`None`) disables
+masking.

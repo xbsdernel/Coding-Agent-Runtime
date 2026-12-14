@@ -39,6 +39,32 @@ Every transition writes a `state_change` `TraceEvent` with payload
 `{"from_state": …, "to_state": …}`; terminal transitions also carry
 `"stop_reason"`. Model turns write `model_request`/`model_response`
 (with token counts), tool executions write `tool_call`/`tool_result`.
+Opt-in context policies write `context_policy`; plan/verify/tamper hook
+results write `plan`/`hook_result` (ISS-033).
+
+## Context policies in the loop
+
+`AgentLoop(context_policy=..., context_keep_last=..., context_chunk_size=...)`
+applies `codeagent.context.apply_context_policy` to the history before
+every model call. The loop's stored history stays append-only; only the
+messages handed to the adapter are masked. Each call logs a
+`context_policy` event with the policy name, masked-message count and
+`full_tokens`/`prompt_tokens`. `context_policy=None` (the default) sends
+history unchanged.
+
+## Hooks in the loop
+
+`AgentLoop(hook_runner=HookRunner(...))` enables three integration points:
+
+- after each model turn, plan results are traced as `plan` events;
+- a `patch` tool call is checked by `TamperHook` before execution; a
+  flagged patch is **not** executed and its error observation is fed back;
+- after a successful `edit`/`patch`, `VerifyHook` runs in `workspace`
+  (or the tool registry's `repo_dir`) and its PASS/FAIL observation is
+  appended to the transcript and traced as `hook_result`.
+
+`HookRunner` is optional and the loop behaves exactly as before when it
+is absent.
 
 - **Tool exceptions become observations**: a raising tool is converted to
   an error `ToolExecutionResult`, traced as `tool_result` with
