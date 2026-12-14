@@ -18,7 +18,9 @@ Guarantees:
 - Stall detection (ISS-025): repeated identical actions, oscillating
   edits, or mutating actions that change no files stop the episode with
   reason ``stalled``; ``BudgetSpec.stall_action="warn_then_stop"`` first
-  traces a single ``stall_detected`` warning.
+  traces a single ``stall_detected`` warning. Text-only model turns are
+  recorded as a synthetic no-tool action, so consecutive prose responses
+  stall instead of silently burning the step budget (ISS-032).
 - No episode ends without a recorded stop reason: every terminal
   transition writes a ``state_change`` trace event carrying
   ``stop_reason``. A run killed halfway (no terminal event) is reported
@@ -38,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from codeagent.chat_template import ChatMessage, parse_tool_calls
 from codeagent.schemas import BudgetSpec, EventKind, StopReason
-from codeagent.stall import StallDetector
+from codeagent.stall import StallDetection, StallDetector
 from codeagent.tools import ToolExecutionResult
 from codeagent.trace import TraceReader, TraceWriter
 
@@ -64,6 +66,7 @@ TERMINAL_STATES = frozenset(
 )
 
 _MUTATING_TOOLS = frozenset({"edit", "patch"})
+_NO_TOOL_CALL_ACTION = "__no_tool_call__"
 
 
 @dataclass
@@ -218,6 +221,19 @@ class AgentLoop:
 
     # -- main loop ---------------------------------------------------------
 
+    def _stop_for_stall(self, detection: StallDetection) -> EpisodeResult:
+        """Trace the one-time warning (if configured) and end ``stalled``."""
+        if self.budget.stall_action == "warn_then_stop" and detection.should_warn:
+            self._log(
+                EventKind.error,
+                {
+                    "warning": "stall_detected",
+                    "stall_kind": detection.kind.value,
+                    "detail": detection.detail,
+                },
+            )
+        return self._finish(LoopState.stalled, StopReason.stalled)
+
     async def run(self, messages: list[ChatMessage]) -> EpisodeResult:
         """Run one episode to a terminal state with a recorded stop reason."""
         self._started_at = self.clock()
@@ -250,6 +266,12 @@ class AgentLoop:
                 )
             )
             if not tool_calls:
+                # Text-only turns are unproductive actions too: record a
+                # canonical no-tool action so repeated prose trips the
+                # stall rule instead of consuming the whole step budget.
+                detection = self.stall_detector.observe(_NO_TOOL_CALL_ACTION, {})
+                if detection is not None:
+                    return self._stop_for_stall(detection)
                 continue
 
             self._transition(LoopState.executing_tool)
@@ -288,16 +310,7 @@ class AgentLoop:
                     changed = not result.is_error
                 detection = self.stall_detector.observe(name, arguments, changed=changed)
                 if detection is not None:
-                    if self.budget.stall_action == "warn_then_stop" and detection.should_warn:
-                        self._log(
-                            EventKind.error,
-                            {
-                                "warning": "stall_detected",
-                                "stall_kind": detection.kind.value,
-                                "detail": detection.detail,
-                            },
-                        )
-                    return self._finish(LoopState.stalled, StopReason.stalled)
+                    return self._stop_for_stall(detection)
             if submitted:
                 return self._finish(LoopState.submitted, StopReason.submitted)
             self._transition(LoopState.awaiting_model)
