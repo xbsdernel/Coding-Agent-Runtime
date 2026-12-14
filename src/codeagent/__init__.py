@@ -98,6 +98,7 @@ from codeagent.tools import (
     is_ripgrep_available,
 )
 from codeagent.trace import TraceReader, TraceWriter
+from codeagent.viewer import StepRow, TraceView, load_trace, render_markdown
 
 __version__ = "0.1.0"
 
@@ -143,6 +144,7 @@ __all__ = [
     "StallDetection",
     "StallDetector",
     "StallKind",
+    "StepRow",
     "StopReason",
     "SymbolOutline",
     "TASK_CALC",
@@ -157,6 +159,7 @@ __all__ = [
     "TraceEvent",
     "TraceReader",
     "TraceWriter",
+    "TraceView",
     "VIEW_FILE_TOOL",
     "apply_chat_template",
     "build_task_image",
@@ -171,12 +174,14 @@ __all__ = [
     "grade_instance",
     "is_docker_available",
     "is_ripgrep_available",
+    "load_trace",
     "parse_guided_decoding",
     "parse_native_tool_call",
     "parse_plaintext_action",
     "parse_tool_call_by_mode",
     "parse_tool_calls",
     "patch_modifies_test_files",
+    "render_markdown",
     "run_with_timeout",
     "split_tasks",
     "stop_reason_for_trace",
