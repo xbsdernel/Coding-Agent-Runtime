@@ -125,6 +125,7 @@ class ReplayModel:
             content=str(entry.payload.get("content", "")),
             prompt_tokens=int(entry.payload.get("prompt_tokens", 0)),
             completion_tokens=int(entry.payload.get("completion_tokens", 0)),
+            cached_tokens=int(entry.payload.get("cached_tokens", 0)),
             cost_usd=float(entry.payload.get("cost_usd", 0.0)),
         )
 
