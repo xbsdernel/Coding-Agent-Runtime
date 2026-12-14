@@ -25,6 +25,11 @@ Guarantees:
   transition writes a ``state_change`` trace event carrying
   ``stop_reason``. A run killed halfway (no terminal event) is reported
   as ``unfinished`` by :func:`stop_reason_for_trace`.
+- Context policies and hooks are opt-in (ISS-033): ``context_policy``
+  masks the messages sent to the model each turn (traced as
+  ``context_policy``), and ``hook_runner`` traces plan results, refuses
+  tamper-flagged patches, and appends verification observations after a
+  successful mutating tool.
 """
 
 from __future__ import annotations
@@ -34,15 +39,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from codeagent.chat_template import ChatMessage, parse_tool_calls
+from codeagent.context import ContextPolicy, apply_context_policy, context_tokens
 from codeagent.schemas import BudgetSpec, EventKind, StopReason
 from codeagent.stall import StallDetection, StallDetector
 from codeagent.tools import ToolExecutionResult
 from codeagent.trace import TraceReader, TraceWriter
+
+if TYPE_CHECKING:
+    from codeagent.hooks import HookResult, HookRunner
 
 
 class LoopState(StrEnum):
@@ -138,9 +147,18 @@ class AgentLoop:
         model_retries: int = 2,
         clock: Callable[[], float] = time.monotonic,
         stall_detector: StallDetector | None = None,
+        context_policy: ContextPolicy | str | None = None,
+        context_keep_last: int = 3,
+        context_chunk_size: int = 4,
+        hook_runner: HookRunner | None = None,
+        workspace: Path | str | None = None,
     ) -> None:
         if model_retries < 0:
             raise ValueError("model_retries must be >= 0")
+        if context_keep_last < 0:
+            raise ValueError("context_keep_last must be >= 0")
+        if context_chunk_size < 2:
+            raise ValueError("context_chunk_size must be >= 2")
         self.budget = budget
         self.model = model
         self.tools = tools
@@ -149,6 +167,11 @@ class AgentLoop:
         self.model_retries = model_retries
         self.clock = clock
         self.stall_detector = stall_detector or StallDetector(window=budget.stall_window)
+        self.context_policy = ContextPolicy(context_policy) if context_policy is not None else None
+        self.context_keep_last = context_keep_last
+        self.context_chunk_size = context_chunk_size
+        self.hook_runner = hook_runner
+        self.workspace = Path(workspace).resolve() if workspace is not None else None
         self.state = LoopState.awaiting_model
         self._step = 0
         self._prompt_tokens = 0
@@ -160,6 +183,61 @@ class AgentLoop:
 
     def _log(self, kind: EventKind, payload: dict[str, Any], **kw: Any) -> None:
         self.trace_writer.log(self.run_id, self._step, kind, payload, **kw)
+
+    def _messages_for_model(self, history: list[ChatMessage]) -> list[ChatMessage]:
+        """Apply the configured context policy and trace its effect.
+
+        Stored history is never mutated; masking builds a fresh message
+        list for this model call only.
+        """
+        if self.context_policy is None:
+            return history
+        masked = apply_context_policy(
+            history,
+            self.context_policy,
+            keep_last=self.context_keep_last,
+            chunk_size=self.context_chunk_size,
+        )
+        full_tokens = context_tokens(history)
+        prompt_tokens = context_tokens(masked)
+        self._log(
+            EventKind.context_policy,
+            {
+                "policy": self.context_policy.value,
+                "messages": len(masked),
+                "masked_messages": sum(
+                    1
+                    for before, after in zip(history, masked, strict=True)
+                    if before.content != after.content
+                ),
+                "full_tokens": full_tokens,
+                "prompt_tokens": prompt_tokens,
+            },
+        )
+        return masked
+
+    def _log_hook_result(self, result: HookResult) -> None:
+        """Trace one hook result; drop bulky payloads (e.g. safe_patch)."""
+        kind = EventKind.plan if result.hook == "plan" else EventKind.hook_result
+        metadata = {k: v for k, v in result.metadata.items() if k != "safe_patch"}
+        self._log(
+            kind,
+            {
+                "hook": result.hook,
+                "triggered": result.triggered,
+                "output": result.output,
+                "is_error": result.is_error,
+                "token_cost": result.token_cost,
+                "metadata": metadata,
+            },
+        )
+
+    def _workspace_path(self) -> Path | None:
+        """Workspace for verification hooks: explicit path or tool registry root."""
+        if self.workspace is not None:
+            return self.workspace
+        repo_dir = getattr(self.tools, "repo_dir", None)
+        return Path(repo_dir).resolve() if repo_dir is not None else None
 
     def _transition(self, to_state: LoopState, stop_reason: StopReason | None = None) -> None:
         payload: dict[str, Any] = {"from_state": self.state.value, "to_state": to_state.value}
@@ -234,6 +312,31 @@ class AgentLoop:
             )
         return self._finish(LoopState.stalled, StopReason.stalled)
 
+    def _maybe_verify(
+        self,
+        tool_name: str,
+        result: ToolExecutionResult,
+        history: list[ChatMessage],
+    ) -> None:
+        """Run the verify hook after a successful mutating tool, if configured."""
+        if self.hook_runner is None or tool_name not in _MUTATING_TOOLS or result.is_error:
+            return
+        workspace = self._workspace_path()
+        if workspace is None:
+            return
+        verification = self.hook_runner.run_verification(workspace)
+        if verification is None:
+            return
+        self._log_hook_result(verification)
+        history.append(
+            ChatMessage(
+                role="tool",
+                name="verify",
+                content=verification.output,
+                tool_call_id=f"verify-{self._step}-{tool_name}",
+            )
+        )
+
     async def run(self, messages: list[ChatMessage]) -> EpisodeResult:
         """Run one episode to a terminal state with a recorded stop reason."""
         self._started_at = self.clock()
@@ -247,7 +350,7 @@ class AgentLoop:
             if self._step >= self.budget.max_steps:
                 return self._finish(LoopState.budget_exhausted, StopReason.budget_steps)
 
-            response = await self._ask_model(history)
+            response = await self._ask_model(self._messages_for_model(history))
             if response is None:
                 return self._finish(LoopState.errored, StopReason.errored)
             self._step += 1
@@ -265,6 +368,9 @@ class AgentLoop:
                     role="assistant", content=response.content, tool_calls=tool_calls or None
                 )
             )
+            if self.hook_runner is not None:
+                for hook_result in self.hook_runner.on_model_output(response.content, self._step):
+                    self._log_hook_result(hook_result)
             if not tool_calls:
                 # Text-only turns are unproductive actions too: record a
                 # canonical no-tool action so repeated prose trips the
@@ -282,13 +388,26 @@ class AgentLoop:
                 if not isinstance(arguments, dict):
                     arguments = {"value": arguments}
                 self._log(EventKind.tool_call, {"tool": name, "arguments": arguments})
-                try:
-                    result = self.tools.execute(name, arguments)
-                except Exception as exc:  # tool exceptions become observations
-                    result = ToolExecutionResult(
-                        output=f"Error: tool '{name}' raised {type(exc).__name__}: {exc}",
-                        is_error=True,
-                    )
+                tamper_output: str | None = None
+                if name == "patch" and self.hook_runner is not None:
+                    patch_text = arguments.get("patch")
+                    if isinstance(patch_text, str):
+                        tamper = self.hook_runner.on_patch(patch_text)
+                        if tamper is not None:
+                            self._log_hook_result(tamper)
+                            if tamper.triggered and tamper.is_error:
+                                tamper_output = tamper.output
+                if tamper_output is not None:
+                    # Fail closed: a tampered patch never reaches the registry.
+                    result = ToolExecutionResult(output=f"Error: {tamper_output}", is_error=True)
+                else:
+                    try:
+                        result = self.tools.execute(name, arguments)
+                    except Exception as exc:  # tool exceptions become observations
+                        result = ToolExecutionResult(
+                            output=f"Error: tool '{name}' raised {type(exc).__name__}: {exc}",
+                            is_error=True,
+                        )
                 self._log(
                     EventKind.tool_result,
                     {"tool": name, "is_error": result.is_error, "output": result.output},
@@ -311,6 +430,7 @@ class AgentLoop:
                 detection = self.stall_detector.observe(name, arguments, changed=changed)
                 if detection is not None:
                     return self._stop_for_stall(detection)
+                self._maybe_verify(name, result, history)
             if submitted:
                 return self._finish(LoopState.submitted, StopReason.submitted)
             self._transition(LoopState.awaiting_model)
