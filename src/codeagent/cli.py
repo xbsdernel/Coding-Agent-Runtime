@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, NoReturn
@@ -17,15 +19,17 @@ from codeagent.chat_template import ChatMessage
 from codeagent.client import AsyncChatClient, ChatClientError
 from codeagent.context import ContextPolicy
 from codeagent.execution import ExecutionError, make_executor
+from codeagent.hooks import HookRunner, VerifyHook
 from codeagent.replay import (
     Cassette,
     ReplayDivergenceError,
     ReplayModel,
     compare_traces,
 )
-from codeagent.schemas import BudgetSpec, EventKind, StopReason
+from codeagent.sandbox import sandbox_limits_to_config
+from codeagent.schemas import BudgetSpec, EventKind, ExperimentConfig, StopReason
 from codeagent.store import ResultStore, ResultStoreError, episode_to_result_row
-from codeagent.tools import CoreToolRegistry
+from codeagent.tools import CoreToolRegistry, EditFormat, get_core_tool_definitions
 from codeagent.trace import TraceReader, TraceWriter
 from codeagent.viewer import load_trace, render_markdown
 
@@ -143,6 +147,53 @@ def _git_head(path: Path) -> str:
         return ""
 
 
+def _load_experiment_config(path: Path) -> ExperimentConfig:
+    """Load a JSON ExperimentConfig; raise ValueError with a clean message."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid experiment config '{path}': {exc}") from exc
+    try:
+        return ExperimentConfig.model_validate(data)
+    except Exception as exc:  # pydantic ValidationError
+        raise ValueError(f"invalid experiment config '{path}': {exc}") from exc
+
+
+def _make_hook_runner(config: ExperimentConfig) -> HookRunner | None:
+    """Build a HookRunner from `hooks_enabled` (ISS-043).
+
+    ``plan`` and ``verify`` are supported (verify uses the default
+    ``python -m pytest -q`` command). ``tamper`` requires protected test
+    files this CLI does not know, so it fails loudly instead of silently
+    doing nothing. Unknown names also fail loudly.
+    """
+    names = list(config.hooks_enabled)
+    if not names:
+        return None
+    unknown = [n for n in names if n not in ("plan", "verify", "tamper")]
+    if unknown:
+        raise ValueError(f"unknown hooks_enabled entries: {unknown}")
+    if "tamper" in names:
+        raise ValueError(
+            "hooks_enabled 'tamper' requires protected test files; "
+            "pass a HookRunner programmatically instead of --experiment-config"
+        )
+    verify = VerifyHook([sys.executable, "-m", "pytest", "-q"]) if "verify" in names else None
+    return HookRunner(verify=verify)
+
+
+def _validate_tools_enabled(config: ExperimentConfig) -> None:
+    known = set(get_core_tool_definitions())
+    unknown = [t for t in config.tools_enabled if t not in known]
+    if unknown:
+        raise ValueError(f"unknown tools_enabled entries: {unknown}")
+
+
+def _flag_was_set(ctx: click.Context, name: str) -> bool:
+    source = ctx.get_parameter_source(name)
+    return source is not None and source.name == "COMMANDLINE"
+
+
 def _append_result(
     result: EpisodeResult,
     trace_file: Path,
@@ -153,6 +204,7 @@ def _append_result(
     seed: int,
     manifest_id: str,
     workspace: Path,
+    config_hash: str = "",
 ) -> None:
     """Persist one episode row; clean CLI failure on store errors."""
     if results_db is None:
@@ -164,6 +216,7 @@ def _append_result(
         seed=seed,
         manifest_id=manifest_id,
         git_commit=_git_head(workspace),
+        config_hash=config_hash,
         tamper_flag=_trace_tamper_flag(trace_file),
     )
     try:
@@ -303,9 +356,18 @@ def info() -> None:
     help="Command execution backend for the run tool. 'auto' uses the Docker "
     "sandbox when available and fails closed otherwise; 'host' is an explicit opt-in.",
 )
+@click.option(
+    "--experiment-config",
+    "experiment_config_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSON ExperimentConfig file; explicit CLI flags override it.",
+)
 @_result_options
 @_budget_options
+@click.pass_context
 def run(
+    ctx: click.Context,
     prompt: str,
     workspace: Path,
     base_url: str,
@@ -324,6 +386,7 @@ def run(
     arm: str,
     seed: int,
     manifest_id: str,
+    experiment_config_path: Path | None,
     max_steps: int,
     max_tokens: int,
     max_wallclock: float,
@@ -337,8 +400,58 @@ def run(
         click.secho("ERROR: Refusing to run on a dirty working tree.", fg="red", err=True)
         click.echo("Commit or stash your changes first.", err=True)
         raise SystemExit(1)
+
+    config_hash = ""
+    hook_runner = None
+    enabled_tools: list[str] | None = None
+    edit_format = "search_replace"
+    sandbox_config = None
+    if experiment_config_path is not None:
+        try:
+            config = _load_experiment_config(experiment_config_path)
+            _validate_tools_enabled(config)
+            hook_runner = _make_hook_runner(config)
+            try:
+                EditFormat(config.edit_format)
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid edit_format '{config.edit_format}' in experiment config"
+                ) from exc
+            try:
+                ContextPolicy(config.context_policy)
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid context_policy '{config.context_policy}' in experiment config"
+                ) from exc
+        except ValueError as exc:
+            _fail(str(exc))
+        if not config.git_commit:
+            config.git_commit = _git_head(workspace_path)
+        config_hash = config.compute_hash()
+        config.config_hash = config_hash
+        if not _flag_was_set(ctx, "model"):
+            model = config.model_name
+        if not _flag_was_set(ctx, "temperature"):
+            temperature = config.temperature
+        if not _flag_was_set(ctx, "max_steps"):
+            max_steps = config.max_steps
+        if not _flag_was_set(ctx, "max_tokens"):
+            max_tokens = config.max_tokens
+        if not _flag_was_set(ctx, "max_wallclock"):
+            max_wallclock = config.max_wallclock_s
+        if not _flag_was_set(ctx, "max_cost"):
+            max_cost = config.max_cost_usd
+        if context_policy is None:
+            context_policy = config.context_policy
+        if not _flag_was_set(ctx, "seed") and config.seed is not None:
+            seed = config.seed
+        edit_format = config.edit_format
+        enabled_tools = list(config.tools_enabled)
+        sandbox_config = sandbox_limits_to_config(config.sandbox_limits)
+        click.echo(f"Experiment: {config.experiment_id} (config hash: {config_hash})")
+
     try:
-        executor = make_executor(execution, workspace_path)
+        executor = make_executor(execution, workspace_path, config=sandbox_config)
     except ExecutionError as exc:
         _fail(str(exc))
 
@@ -365,6 +478,9 @@ def run(
                     cassette_path=cassette_path,
                     context_policy=context_policy,
                     executor=executor,
+                    hook_runner=hook_runner,
+                    edit_format=edit_format,
+                    enabled_tools=enabled_tools,
                 )
             )
     except (ChatClientError, OSError, ReplayDivergenceError) as exc:
@@ -382,6 +498,7 @@ def run(
         seed=seed,
         manifest_id=manifest_id,
         workspace=workspace_path,
+        config_hash=config_hash,
     )
     if result.stop_reason == StopReason.errored:
         _fail("episode ended errored: model adapter failed after retries (see trace)")
@@ -403,6 +520,9 @@ async def _live_episode(
     context_policy: str | None,
     executor: Any = None,
     cost_per_1k_cached: float | None = None,
+    hook_runner: Any = None,
+    edit_format: str = "search_replace",
+    enabled_tools: list[str] | None = None,
 ) -> EpisodeResult:
     """Run one live episode, optionally recording model responses."""
     cassette = Cassette(run_id=run_id) if cassette_path is not None else None
@@ -419,11 +539,14 @@ async def _live_episode(
         loop = AgentLoop(
             budget=budget,
             model=adapter,
-            tools=CoreToolRegistry(workspace, executor=executor),
+            tools=CoreToolRegistry(
+                workspace, executor=executor, edit_format=edit_format, enabled_tools=enabled_tools
+            ),
             trace_writer=writer,
             run_id=run_id,
             workspace=workspace,
             context_policy=context_policy,
+            hook_runner=hook_runner,
         )
         result = await loop.run([ChatMessage(role="user", content=prompt)])
     if cassette is not None and cassette_path is not None:

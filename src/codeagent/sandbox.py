@@ -24,9 +24,12 @@ from __future__ import annotations
 
 import contextlib
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from codeagent.schemas import SandboxLimits
 
 __all__ = [
     "ContainerExecResult",
@@ -34,6 +37,7 @@ __all__ = [
     "DockerSandbox",
     "SandboxConfig",
     "is_docker_available",
+    "sandbox_limits_to_config",
 ]
 
 
@@ -102,6 +106,24 @@ class ContainerMetrics(BaseModel):
     reset_snapshot_time_s: float = Field(
         default=0.0,
         description="Time in seconds to reset via a committed snapshot.",
+    )
+
+
+def sandbox_limits_to_config(
+    limits: SandboxLimits,
+    *,
+    image: str = "python:3.12-slim",
+    user: str = "nobody",
+) -> SandboxConfig:
+    """Map serialisable `SandboxLimits` onto runtime `SandboxConfig` (ISS-043)."""
+    return SandboxConfig(
+        image=image,
+        memory_limit_mb=limits.memory_limit_mb,
+        cpu_quota=limits.cpu_quota_us,
+        pids_limit=limits.pids_limit,
+        network_disabled=limits.network_disabled,
+        user=user,
+        no_new_privileges=limits.no_new_privileges,
     )
 
 

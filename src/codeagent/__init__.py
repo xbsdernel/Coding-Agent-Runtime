@@ -71,6 +71,7 @@ from codeagent.sandbox import (
     DockerSandbox,
     SandboxConfig,
     is_docker_available,
+    sandbox_limits_to_config,
 )
 from codeagent.schemas import (
     BudgetSpec,
@@ -248,6 +249,7 @@ __all__ = [
     "render_markdown",
     "rendered_prompt",
     "run_with_timeout",
+    "sandbox_limits_to_config",
     "split_tasks",
     "stop_reason_for_trace",
     "strip_test_modifications",

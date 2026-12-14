@@ -430,12 +430,14 @@ class CoreToolRegistry:
         edit_format: EditFormat | str = EditFormat.SEARCH_REPLACE,
         command_timeout_s: float = 30.0,
         executor: CommandExecutor | None = None,
+        enabled_tools: set[str] | frozenset[str] | list[str] | None = None,
     ) -> None:
         self.repo_dir = Path(repo_dir).resolve()
         self.max_observation_bytes = max_observation_bytes
         self.edit_format = EditFormat(edit_format)
         self.command_timeout_s = command_timeout_s
         self.executor: CommandExecutor = executor or HostCommandExecutor()
+        self.enabled_tools = frozenset(enabled_tools) if enabled_tools is not None else None
         self.submitted = False
         self.submission_message: str | None = None
 
@@ -469,6 +471,10 @@ class CoreToolRegistry:
 
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> ToolExecutionResult:
         """Dispatch and execute tool call."""
+        if self.enabled_tools is not None and tool_name not in self.enabled_tools:
+            return self._cap_output(
+                f"Error: Tool '{tool_name}' is not enabled for this run", is_error=True
+            )
         try:
             if tool_name == "view":
                 return self.view(**arguments)
