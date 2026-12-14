@@ -145,7 +145,9 @@ pyproject.toml
 git clone https://github.com/your-org/coding-agent-runtime.git
 cd coding-agent-runtime
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -r requirements.lock   # exact CI environment (ISS-051)
+pip install --no-deps -e .
+python scripts/check_lockfile.py  # verify pyproject ranges vs the lock
 ```
 
 ### Verify
