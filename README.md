@@ -6,7 +6,7 @@
 
 ## Overview
 
-**Coding-Agent Runtime** is an infrastructure framework designed to run, trace, and rigorously evaluate LLM-based autonomous coding agents on issue-resolution benchmarks. The platform provides a hardened execution sandbox, cache-aware context management, deterministic golden-trace replay, and a statistically sound evaluation pipeline.
+**Coding-Agent Runtime** is an infrastructure framework designed to run, trace, and rigorously evaluate LLM-based autonomous coding agents on issue-resolution benchmarks. The platform provides a Docker-sandboxed execution boundary (fail-closed by default in the CLI), cache-aware context management, deterministic golden-trace replay, and a statistically sound evaluation pipeline.
 
 ---
 
@@ -14,8 +14,8 @@
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│                 Evaluation & Batch Runner                       │
-│     (Idempotent Queue, Concurrency Caps, Spend Guard)          │
+│                 Experiment Runner                              │
+│       (Tasks × Seeds × Arms, Resume, Budgets)                  │
 └──────────────────────────┬─────────────────────────────────────┘
                            │
                            ▼
@@ -33,8 +33,8 @@
 ┌───────────────────────┐                     ┌───────────────────────────┐
 │   Inference Adapter   │                     │    Sandboxed Runtime      │
 │  • Async HTTP + Retry │                     │  • Docker SDK Containers  │
-│  • Guided Decoding    │                     │  • Process Tree Signals   │
-│  • Prefix Cache Track │                     │  • cgroup v2 Limits       │
+│  • Multi-Mode Parsing │                     │  • Process Tree Signals   │
+│  • Cached-Token Accnt │                     │  • cgroup v2 Limits       │
 └───────────┬───────────┘                     └─────────────┬─────────────┘
             │                                               │
             ▼                                               ▼
@@ -48,7 +48,7 @@
                                 ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
 │                      Observability & Persistence                           │
-│  • Append-Only JSONL Traces  • Prometheus Scraping  • Parquet / DuckDB    │
+│  • Append-Only JSONL Traces  • DuckDB Result Store  • Parquet Export       │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -57,7 +57,7 @@
 ## Key Features
 
 ### Agent Loop & Budgets
-- Finite state machine with explicit states: `awaiting_model`, `executing_tool`, `submitted`, `budget_exhausted`, `errored`.
+- Finite state machine with explicit states: `awaiting_model`, `executing_tool`, `submitted`, `budget_exhausted`, `stalled`, `errored`.
 - Multi-dimensional budgets: step count, total tokens, wall-clock time, estimated cost.
 - Stall detection for repeated actions, oscillating edits, and no-op steps.
 
@@ -65,26 +65,26 @@
 - **Full History:** Complete context retention.
 - **Rolling Masking:** Retains last *k* observations, replaces older ones with deterministic placeholders.
 - **Chunked Masking:** Masks in blocks of *N* steps to preserve prefix cache between boundaries.
-- Real-time cache-hit verification via Prometheus engine counters.
+- Cached-token accounting from provider usage payloads (OpenAI and DeepSeek shapes). There is no Prometheus exporter; engine counters are not scraped.
 
-### Hardened Sandbox
-- Process-group management with SIGTERM → grace → SIGKILL escalation.
-- Docker containers with default-deny networking, cgroup v2 limits, read-only mounts.
-- Automated escape tests and prompt injection evaluation.
+### Sandbox Execution
+- Process-group management with SIGTERM → grace → SIGKILL escalation (host runner).
+- Docker containers with networking disabled by default, cgroup v2 limits, `no_new_privileges`, and a single read-write `/workspace` bind mount of a disposable workspace copy. The CLI defaults to fail-closed (`--execution auto`); host execution is an explicit trusted-only opt-in.
+- Sandbox behaviour is covered by stub-level tests in CI plus `docker`-marked integration tests that skip when no daemon is available. No prompt-injection evaluation suite exists yet.
 
 ### Deterministic Replay
-- VCR-style cassette recording of model and tool responses.
+- Cassette recording of model responses (tool execution is re-run against the workspace during replay).
 - Zero-GPU CI regression testing against golden traces.
 - Step-level divergence reporting.
 
 ### Tamper Defense
-- SHA-256 integrity checks on protected test files.
-- AST diff scanning for deleted assertions and injected skip markers.
+- SHA-256 content hashes on trace events.
+- Patches touching grader-owned test files are flagged and stripped before grading/execution (diff-header filename matching; no AST analysis).
 
 ### Statistical Evaluation
 - Unbiased `pass@k` and `pass^k` estimators with cluster-bootstrapped confidence intervals.
-- Paired McNemar tests, non-inferiority margins, and Holm-Bonferroni corrections.
-- Pre-registration specification frozen before confirmatory runs.
+- Paired exact McNemar tests. (Holm-Bonferroni corrections and non-inferiority procedures are planned, not implemented.)
+- Pre-registered experiment notes (EXP-001 infrastructure pilot executed; EXP-002 real-model baseline pre-registered, not yet executed).
 
 ---
 
@@ -93,12 +93,12 @@
 | Layer | Technologies |
 |---|---|
 | **Language** | Python 3.11+, Pydantic v2, asyncio |
-| **Inference** | vLLM / SGLang (OpenAI-compatible), HF Tokenizers |
-| **Sandbox** | Docker SDK for Python, Linux cgroup v2, subprocess signals |
-| **Tools** | ripgrep, tree-sitter, `git apply --check` |
-| **Storage** | Apache Parquet (pyarrow), DuckDB, pandas |
-| **Observability** | JSONL tracing, Prometheus `/metrics`, Streamlit |
-| **Testing** | pytest, Hypothesis, SciPy, statsmodels, GitHub Actions |
+| **Inference** | vLLM / SGLang (OpenAI-compatible, launched externally via `scripts/serve.sh`); regex ChatML tokenizer (approximation, not model BPE) |
+| **Sandbox** | Docker SDK for Python (optional `sandbox` extra), Linux cgroup v2, subprocess signals |
+| **Tools** | ripgrep (when available), `git apply --check`, regex-based symbol outline |
+| **Storage** | DuckDB result store with Parquet export, JSONL traces |
+| **Observability** | JSONL tracing, CLI trace viewer, DuckDB aggregates (Prometheus/Streamlit planned, not implemented) |
+| **Testing** | pytest, GitHub Actions (lockfile-pinned environments) |
 
 ---
 
@@ -116,13 +116,20 @@ src/codeagent/
     cli.py               # Click CLI: run / replay / view-trace
     client.py            # Async chat-completions client with retries
     context.py           # Cache-aware context policies
+    cost.py              # Cache-aware token cost model
+    execution.py         # Host/sandbox command executors
+    experiment_runner.py # Multi-episode runner (tasks x seeds x arms, resume)
     grader.py            # Patch grading and tamper defense
     hooks.py             # Plan / verify / tamper hooks
     replay.py            # Cassettes, replay model, divergence reporting
     runner.py            # Bounded process runner
     sandbox.py           # Docker sandbox wrapper
     schemas.py           # Frozen Pydantic schemas
+    splitter.py          # Contamination-aware task splitting
     stats.py             # pass@k, pass^k, bootstrap CI, McNemar
+    store.py             # DuckDB result store (Parquet export)
+    task.py              # Benchmark task definitions
+    tool_parser.py       # Multi-mode tool-call parsing + schema validation
     tools.py             # view / search / edit / run / submit / patch / outline
     trace.py             # Append-only JSONL trace writer/reader
     viewer.py            # Trace step/context report
@@ -239,7 +246,7 @@ Development follows a staged 7-phase plan:
 | P1 | Model server, sandbox, tools, micro-suite | ✅ Done |
 | P2 | Agent loop, replay, context policies, hooks | ✅ Done |
 | P3 | Statistics, cost model, result store, CI gate | ✅ Done |
-| P4 | Pilot, hardening, pre-registration | 🟡 In progress (EXP-001 pipeline pilot done) |
+| P4 | Pilot, hardening, pre-registration | 🟡 In progress (EXP-001 done; EXP-002 pre-registered, execution blocked on model server/GPU) |
 | P5 | Screening, main experiments, cost validation | ⬜ Planned |
 | P6–P7 | Analysis, reporting, optional stretches | ⬜ Planned |
 

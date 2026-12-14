@@ -63,6 +63,33 @@ def test_lockfile_satisfies_direct_dependencies():
             sys.path.remove(sys_path_scripts)
 
 
+def test_readme_avoids_unsupported_claims():
+    """Guard ISS-052: README must not reintroduce absent capabilities as facts."""
+    root = Path(__file__).resolve().parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    absent_phrases = [
+        "Prometheus Scraping",
+        "Prometheus `/metrics`",
+        "read-only mounts",
+        "AST diff scanning",
+        "Automated escape tests",
+        "Real-time cache-hit verification via Prometheus",
+        "tree-sitter",
+    ]
+    for phrase in absent_phrases:
+        assert phrase not in readme, f"unsupported claim reintroduced: {phrase}"
+
+
+def test_simulated_reports_carry_caveat_banners():
+    root = Path(__file__).resolve().parent.parent
+    tool_modes = (root / "reports" / "tool_call_modes.md").read_text(encoding="utf-8")
+    assert "simulated results" in tool_modes.lower()
+    assert "not measurements from a real model" in tool_modes
+    nondet = (root / "reports" / "nondeterminism.md").read_text(encoding="utf-8")
+    assert "mock-based result" in nondet.lower()
+    assert "deterministic mock server" in nondet
+
+
 def test_pyproject_defines_ci_markers():
     """Verify pytest markers are defined in pyproject.toml."""
     root = Path(__file__).resolve().parent.parent
