@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -192,6 +193,74 @@ def _validate_tools_enabled(config: ExperimentConfig) -> None:
 def _flag_was_set(ctx: click.Context, name: str) -> bool:
     source = ctx.get_parameter_source(name)
     return source is not None and source.name == "COMMANDLINE"
+
+
+@dataclass
+class _ResolvedConfig:
+    """Outcome of resolving an optional ExperimentConfig against CLI flags."""
+
+    values: dict[str, Any] = field(default_factory=dict)
+    config: ExperimentConfig | None = None
+    config_hash: str = ""
+    hook_runner: HookRunner | None = None
+    enabled_tools: list[str] | None = None
+    edit_format: str = "search_replace"
+    sandbox_config: Any = None
+
+
+def _resolve_experiment_config(
+    ctx: click.Context,
+    path: Path | None,
+    workspace: Path,
+    values: dict[str, Any],
+) -> _ResolvedConfig:
+    """Load `path` (if given) and let it fill any values not set by flags.
+
+    Raises ValueError with a clean message for invalid configs; callers
+    convert that to a CLI failure. Shared by `run` and `replay` (ISS-046).
+    """
+    resolved = _ResolvedConfig(values=dict(values))
+    if path is None:
+        return resolved
+    config = _load_experiment_config(path)
+    _validate_tools_enabled(config)
+    resolved.hook_runner = _make_hook_runner(config)
+    try:
+        EditFormat(config.edit_format)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid edit_format '{config.edit_format}' in experiment config"
+        ) from exc
+    try:
+        ContextPolicy(config.context_policy)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid context_policy '{config.context_policy}' in experiment config"
+        ) from exc
+    if not config.git_commit:
+        config.git_commit = _git_head(workspace)
+    resolved.config_hash = config.compute_hash()
+    config.config_hash = resolved.config_hash
+    resolved.config = config
+    updates: dict[str, Any] = {
+        "model": config.model_name,
+        "temperature": config.temperature,
+        "max_steps": config.max_steps,
+        "max_tokens": config.max_tokens,
+        "max_wallclock": config.max_wallclock_s,
+        "max_cost": config.max_cost_usd,
+    }
+    for key, value in updates.items():
+        if key in resolved.values and not _flag_was_set(ctx, key):
+            resolved.values[key] = value
+    if resolved.values.get("context_policy") is None and "context_policy" in resolved.values:
+        resolved.values["context_policy"] = config.context_policy
+    if "seed" in resolved.values and not _flag_was_set(ctx, "seed") and config.seed is not None:
+        resolved.values["seed"] = config.seed
+    resolved.edit_format = config.edit_format
+    resolved.enabled_tools = list(config.tools_enabled)
+    resolved.sandbox_config = sandbox_limits_to_config(config.sandbox_limits)
+    return resolved
 
 
 def _append_result(
@@ -401,54 +470,39 @@ def run(
         click.echo("Commit or stash your changes first.", err=True)
         raise SystemExit(1)
 
-    config_hash = ""
-    hook_runner = None
-    enabled_tools: list[str] | None = None
-    edit_format = "search_replace"
-    sandbox_config = None
-    if experiment_config_path is not None:
-        try:
-            config = _load_experiment_config(experiment_config_path)
-            _validate_tools_enabled(config)
-            hook_runner = _make_hook_runner(config)
-            try:
-                EditFormat(config.edit_format)
-            except ValueError as exc:
-                raise ValueError(
-                    f"invalid edit_format '{config.edit_format}' in experiment config"
-                ) from exc
-            try:
-                ContextPolicy(config.context_policy)
-            except ValueError as exc:
-                raise ValueError(
-                    f"invalid context_policy '{config.context_policy}' in experiment config"
-                ) from exc
-        except ValueError as exc:
-            _fail(str(exc))
-        if not config.git_commit:
-            config.git_commit = _git_head(workspace_path)
-        config_hash = config.compute_hash()
-        config.config_hash = config_hash
-        if not _flag_was_set(ctx, "model"):
-            model = config.model_name
-        if not _flag_was_set(ctx, "temperature"):
-            temperature = config.temperature
-        if not _flag_was_set(ctx, "max_steps"):
-            max_steps = config.max_steps
-        if not _flag_was_set(ctx, "max_tokens"):
-            max_tokens = config.max_tokens
-        if not _flag_was_set(ctx, "max_wallclock"):
-            max_wallclock = config.max_wallclock_s
-        if not _flag_was_set(ctx, "max_cost"):
-            max_cost = config.max_cost_usd
-        if context_policy is None:
-            context_policy = config.context_policy
-        if not _flag_was_set(ctx, "seed") and config.seed is not None:
-            seed = config.seed
-        edit_format = config.edit_format
-        enabled_tools = list(config.tools_enabled)
-        sandbox_config = sandbox_limits_to_config(config.sandbox_limits)
-        click.echo(f"Experiment: {config.experiment_id} (config hash: {config_hash})")
+    try:
+        resolved = _resolve_experiment_config(
+            ctx,
+            experiment_config_path,
+            workspace_path,
+            {
+                "model": model,
+                "temperature": temperature,
+                "max_steps": max_steps,
+                "max_tokens": max_tokens,
+                "max_wallclock": max_wallclock,
+                "max_cost": max_cost,
+                "context_policy": context_policy,
+                "seed": seed,
+            },
+        )
+    except ValueError as exc:
+        _fail(str(exc))
+    config_hash = resolved.config_hash
+    hook_runner = resolved.hook_runner
+    enabled_tools = resolved.enabled_tools
+    edit_format = resolved.edit_format
+    sandbox_config = resolved.sandbox_config
+    model = resolved.values["model"]
+    temperature = resolved.values["temperature"]
+    max_steps = resolved.values["max_steps"]
+    max_tokens = resolved.values["max_tokens"]
+    max_wallclock = resolved.values["max_wallclock"]
+    max_cost = resolved.values["max_cost"]
+    context_policy = resolved.values["context_policy"]
+    seed = resolved.values["seed"]
+    if resolved.config is not None:
+        click.echo(f"Experiment: {resolved.config.experiment_id} (config hash: {config_hash})")
 
     try:
         executor = make_executor(execution, workspace_path, config=sandbox_config)
