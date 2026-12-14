@@ -24,6 +24,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "ruff>=0.4",
     "mypy>=1.10",
+    "duckdb>=1.0",
 ]
 eval = [
     "scipy>=1.12",
@@ -70,6 +71,12 @@ warn_unused_ignores = false
 [[tool.mypy.overrides]]
 # sandbox.py imports docker (optional dep without stubs) and uses its dynamic API.
 module = "codeagent.sandbox"
+ignore_missing_imports = true
+warn_unused_ignores = false
+
+[[tool.mypy.overrides]]
+# store.py imports duckdb lazily (eval extra) behind a runtime guard.
+module = "codeagent.store"
 ignore_missing_imports = true
 warn_unused_ignores = false
 
