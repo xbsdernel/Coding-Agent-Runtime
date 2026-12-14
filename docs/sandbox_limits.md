@@ -107,3 +107,20 @@ as a registry allow-list (unknown tool names are rejected).
 sandbox when Docker is reachable and fails closed otherwise; `sandbox`
 requires Docker; `host` is an explicit opt-in. There is no silent host
 fallback.
+
+Real execution needs the `docker` Python package (`pip install -e .[sandbox]`,
+also included in `.[dev]`) and a reachable daemon. The real path demuxes
+container stdout/stderr (`exec_run(demux=True)`).
+
+## Testing the real Docker path (ISS-044)
+
+Stub-client unit tests (`tests/test_sandbox_docker.py`) run everywhere.
+Daemon integration tests are marked `docker` and skip automatically when
+Docker is unavailable:
+
+```bash
+pytest -m docker tests/test_sandbox_integration.py
+```
+
+They verify echo/stderr separation, bind-mount writes, timeout kills, and
+`network_disabled`. CI's fast suite deselects them by design.
