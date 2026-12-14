@@ -78,3 +78,32 @@ the exact two-sided `p_value`.
 | 10 vs 0 | 2/1024 = 0.001953125 |
 | 3 vs 1 | 10/16 = 0.625 |
 | 5 vs 5 | 1.0 |
+
+## Micro-suite reporting (ISS-035)
+
+`scripts/grade_micro_suite.py` grades the micro-suite and summarises the
+resulting `repo,patch_type,verdict` table with the primitives above:
+
+```bash
+python scripts/grade_micro_suite.py \
+  --suite-dir micro_suite \
+  --output reports/micro_suite_results.csv \
+  --stats-output reports/micro_suite_stats.json
+```
+
+Each **repo** is a task cluster. For every patch type (`gold`, `trap`) the
+summary reports `support` (repos), `samples` (graded episodes), `pass@k`,
+`pass^k`, and a seeded 95% cluster-bootstrap CI (`ci_low`, `ci_high`) of
+`pass@k`. Repeated rows for one repo/patch type become multiple samples in
+that cluster.
+
+The JSON is written atomically with sorted keys, `\n` line endings, six
+decimal places, and no timestamps, so identical grade tables produce
+byte-identical files. The bootstrap seed (`--stats-seed`, default `0`),
+resample count (`--stats-n-boot`, default `2000`), and tail probability
+(`--stats-alpha`, default `0.05`) are recorded in the output.
+
+Empty or partial grade tables are explicit, not undefined: a patch type
+with no rows has `support: 0` and `null` metrics, and extra patch types
+appear after `gold`/`trap` in first-seen order.
+
