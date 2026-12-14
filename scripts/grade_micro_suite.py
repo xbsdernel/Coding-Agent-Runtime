@@ -18,6 +18,11 @@ test files, else ``FAIL``. Results are written as CSV with columns
 ``repo,patch_type,verdict`` (manifest order, gold before trap). The CSV
 contains no timestamps and is written atomically, so re-running the
 script is idempotent: identical inputs produce byte-identical output.
+
+The grade table is also summarised statistically (ISS-035): each repo is
+a task cluster and each patch type gets support, ``pass@k``, ``pass^k``
+and a seeded 95% cluster-bootstrap CI from :mod:`codeagent.stats`. The
+summary is written as deterministic JSON (``--stats-output``) and printed.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from codeagent.grader import patch_modifies_test_files  # noqa: E402
+from codeagent.stats import cluster_bootstrap_ci, pass_at_k, pass_pow_k  # noqa: E402
 
 PATCH_TYPES = ("gold", "trap")
 
@@ -105,6 +111,103 @@ def grade_micro_suite(suite_dir: Path, output_csv: Path) -> list[dict[str, str]]
     return rows
 
 
+def _verdict_passed(verdict: str) -> bool:
+    """Map a grade-table verdict to a boolean (anything but PASS is a fail)."""
+    return verdict.strip().upper() == "PASS"
+
+
+def _round6(value: float | None) -> float | None:
+    """Round for stable JSON, preserving ``None`` for absent metrics."""
+    return None if value is None else round(value, 6)
+
+
+def summarise(
+    rows: list[dict[str, str]],
+    *,
+    k: int = 1,
+    n_boot: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> dict[str, object]:
+    """Summarise a grade table per patch type, treating repos as clusters.
+
+    ``rows`` is the ``repo,patch_type,verdict`` table produced by
+    :func:`grade_micro_suite`. Each repo is one task cluster; repeated rows
+    for the same repo/patch type (e.g. several episodes) become multiple
+    samples in that cluster, so ``pass@k``/``pass^k`` are well defined.
+
+    Returns a deterministic, JSON-serialisable mapping. Missing patch types
+    (partial tables) and empty tables are represented explicitly with
+    ``support=0`` and ``None`` metrics — no NaN, no undefined JSON values.
+    """
+    if k < 1:
+        raise ValueError("k must be >= 1")
+    clusters: dict[str, dict[str, list[bool]]] = {}
+    for row in rows:
+        patch_type = row["patch_type"]
+        repo = row["repo"]
+        clusters.setdefault(patch_type, {}).setdefault(repo, []).append(
+            _verdict_passed(row["verdict"])
+        )
+
+    extra_types = [pt for pt in clusters if pt not in PATCH_TYPES]
+    entries: list[dict[str, object]] = []
+    for patch_type in (*PATCH_TYPES, *extra_types):
+        repo_outcomes = clusters.get(patch_type, {})
+        support = len(repo_outcomes)
+        samples = sum(len(outcomes) for outcomes in repo_outcomes.values())
+        entry: dict[str, object] = {
+            "patch_type": patch_type,
+            "support": support,
+            "samples": samples,
+            f"pass@{k}": None,
+            f"pass^{k}": None,
+            "ci_low": None,
+            "ci_high": None,
+        }
+        if support:
+            series = list(repo_outcomes.values())
+            if any(len(outcomes) < k for outcomes in series):
+                raise ValueError(
+                    f"patch type '{patch_type}' has a cluster with fewer than k={k} samples"
+                )
+            low, high = cluster_bootstrap_ci(
+                series,
+                lambda sample: pass_at_k(sample, k),
+                n_boot=n_boot,
+                alpha=alpha,
+                seed=seed,
+            )
+            entry[f"pass@{k}"] = _round6(pass_at_k(series, k))
+            entry[f"pass^{k}"] = _round6(pass_pow_k(series, k))
+            entry["ci_low"] = _round6(low)
+            entry["ci_high"] = _round6(high)
+        entries.append(entry)
+
+    return {
+        "k": k,
+        "alpha": alpha,
+        "n_boot": n_boot,
+        "seed": seed,
+        "patch_types": entries,
+    }
+
+
+def write_stats_json(summary: dict[str, object], output_json: Path) -> str:
+    """Write ``summary`` as deterministic JSON and return the serialised text.
+
+    Keys are sorted and the payload contains no timestamps, so identical
+    grade tables produce byte-identical files.
+    """
+    text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    tmp_json = output_json.with_suffix(output_json.suffix + ".tmp")
+    with tmp_json.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    tmp_json.replace(output_json)
+    return text
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Grade micro-suite gold/trap patches")
     parser.add_argument("--suite-dir", default="micro_suite", help="Micro-suite root")
@@ -113,9 +216,24 @@ def main() -> None:
         default="reports/micro_suite_results.csv",
         help="Path to output summary CSV",
     )
+    parser.add_argument(
+        "--stats-output",
+        default="reports/micro_suite_stats.json",
+        help="Path to output statistical summary JSON",
+    )
+    parser.add_argument("--stats-seed", type=int, default=0, help="Bootstrap RNG seed")
+    parser.add_argument("--stats-n-boot", type=int, default=2000, help="Bootstrap resamples")
+    parser.add_argument("--stats-alpha", type=float, default=0.05, help="CI tail probability")
     args = parser.parse_args()
     suite_dir = Path(args.suite_dir)
     rows = grade_micro_suite(suite_dir, Path(args.output))
+    summary = summarise(
+        rows,
+        n_boot=args.stats_n_boot,
+        alpha=args.stats_alpha,
+        seed=args.stats_seed,
+    )
+    stats_text = write_stats_json(summary, Path(args.stats_output))
     manifest = json.loads((suite_dir / "manifest.json").read_text(encoding="utf-8"))
     expected = {}
     for entry in manifest["tasks"]:
@@ -130,6 +248,8 @@ def main() -> None:
             all_ok = False
         print(f"  - [{row['repo']}] {row['patch_type']}: {row['verdict']} (expected {want}) {mark}")
     print(f"\nSummary CSV written to {args.output} ({len(rows)} rows)")
+    print(f"Statistical summary written to {args.stats_output}:")
+    print(stats_text, end="")
     print("=" * 70)
     if not all_ok:
         print("VALIDATION FAILED: at least one verdict did not match expectations.")

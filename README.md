@@ -182,6 +182,19 @@ codeagent view-trace --trace traces/run.jsonl --output reports/run.md
 `--max-wallclock`, `--max-cost`) and `--context-policy`
 (`full_history` / `rolling_masking` / `chunked_masking`).
 
+### Grade the micro-suite with statistics
+
+```bash
+python scripts/grade_micro_suite.py \
+  --suite-dir micro_suite \
+  --output reports/micro_suite_results.csv \
+  --stats-output reports/micro_suite_stats.json
+```
+
+The script writes the raw `repo,patch_type,verdict` CSV and a deterministic
+JSON summary with per-patch-type `pass@1`, `pass^1`, and a seeded 95%
+cluster-bootstrap CI over repos (see [`docs/statistics.md`](docs/statistics.md)).
+
 ---
 
 ## Experimental Workflow & Research Standards
