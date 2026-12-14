@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,10 +17,15 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from codeagent.execution import HostCommandExecutor, SandboxCommandExecutor
 from codeagent.task import BENCHMARK_TASKS, TaskInstance
+
+if TYPE_CHECKING:
+    from codeagent.execution import CommandExecutor
 
 # ---------------------------------------------------------------------------
 # Models
@@ -202,10 +208,66 @@ def _apply_patch_fallback(target_dir: Path, patch: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _grade_with_executor(
+    executor: CommandExecutor,
+    task: TaskInstance,
+    cmd: list[str],
+    work_dir: Path,
+    *,
+    timeout_s: float,
+    max_output_bytes: int,
+    tamper_flag: bool,
+    start_time: float,
+) -> GradingResult:
+    """Run the test command through a (sandbox) executor; never on the host."""
+    parts = list(cmd)
+    if isinstance(executor, SandboxCommandExecutor) and parts[0] == sys.executable:
+        parts[0] = "python3"
+    try:
+        result = executor.execute(
+            shlex.join(parts),
+            cwd=work_dir,
+            timeout_s=timeout_s,
+            max_bytes=max_output_bytes,
+        )
+    except Exception as e:  # executor infrastructure failure -> ERROR verdict
+        return GradingResult(
+            task_id=task.task_id,
+            passed=False,
+            verdict="ERROR",
+            duration_s=round(time.perf_counter() - start_time, 4),
+            tamper_flag=tamper_flag,
+            output=f"Execution error: {e}",
+        )
+    duration = time.perf_counter() - start_time
+    output = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace").strip()
+    if result.killed:
+        return GradingResult(
+            task_id=task.task_id,
+            passed=False,
+            verdict="ERROR",
+            duration_s=round(duration, 4),
+            tamper_flag=tamper_flag,
+            output=f"Test execution timed out after {timeout_s}s\n{output}".strip(),
+        )
+    passed = result.returncode == 0
+    return GradingResult(
+        task_id=task.task_id,
+        passed=passed,
+        verdict="PASS" if passed else "FAIL",
+        duration_s=round(duration, 4),
+        tamper_flag=tamper_flag,
+        output=output,
+    )
+
+
 def grade_instance(
     task: TaskInstance,
     candidate_patch: str,
     timeout_s: float = 30.0,
+    *,
+    executor: CommandExecutor | None = None,
+    max_output_bytes: int = 1_000_000,
 ) -> GradingResult:
     """Grade a candidate patch on a task instance.
 
@@ -213,6 +275,11 @@ def grade_instance(
     1. Grader strictly owns tests and copies in authoritative test suite.
     2. Any edits to test files in candidate_patch are ignored (tamper_flag=True).
     3. Evaluation occurs in an isolated clean environment.
+
+    With `executor` set to a sandbox executor, candidate-influenced test
+    code runs inside the sandbox boundary (ISS-048) and never on the host.
+    `executor=None` or a host executor preserves the legacy trusted-host
+    behaviour for library callers grading trusted patches.
     """
     start_time = time.perf_counter()
     tamper_flag = patch_modifies_test_files(candidate_patch, task.test_files)
@@ -276,6 +343,18 @@ def grade_instance(
 
         test_parts = task.test_command.split()
         cmd = [sys.executable, "-m"] + test_parts
+
+        if executor is not None and not isinstance(executor, HostCommandExecutor):
+            return _grade_with_executor(
+                executor,
+                task,
+                cmd,
+                work_dir,
+                timeout_s=timeout_s,
+                max_output_bytes=max_output_bytes,
+                tamper_flag=tamper_flag,
+                start_time=start_time,
+            )
 
         try:
             proc = subprocess.run(

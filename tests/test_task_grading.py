@@ -38,6 +38,66 @@ def test_benchmark_instances_completeness():
         assert task.image_name
 
 
+def test_grade_instance_with_sandbox_executor_never_uses_host_path():
+    """ISS-048: with a sandbox executor, tests run through the executor only."""
+
+    seen: dict[str, object] = {}
+
+    class FakeSandboxExecutor:
+        pass
+
+    # Use a real SandboxCommandExecutor backed by a fake sandbox so the
+    # isinstance translation (sys.executable -> python3) is exercised.
+    from codeagent.execution import SandboxCommandExecutor
+    from codeagent.sandbox import ContainerExecResult
+
+    class FakeSandbox:
+        def exec(self, cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["workdir"] = kwargs.get("workdir")
+            return ContainerExecResult(exit_code=0, stdout=b"1 passed", stderr=b"")
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        executor = SandboxCommandExecutor(tmp, sandbox=FakeSandbox())  # type: ignore[arg-type]
+        res = grade_instance(TASK_CALC, TASK_CALC.gold_patch, executor=executor)
+    assert res.verdict == "PASS"
+    assert res.passed is True
+    assert "python3" in str(seen["cmd"])
+    assert seen["workdir"] == "/workspace"
+
+
+def test_grade_instance_executor_timeout_is_error():
+    from codeagent.execution import SandboxCommandExecutor
+    from codeagent.sandbox import ContainerExecResult
+
+    class FakeSandbox:
+        def exec(self, cmd, **kwargs):
+            return ContainerExecResult(exit_code=137, stdout=b"", stderr=b"killed")
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        executor = SandboxCommandExecutor(tmp, sandbox=FakeSandbox())  # type: ignore[arg-type]
+        res = grade_instance(TASK_CALC, "", executor=executor)
+    assert res.verdict == "ERROR"
+    assert res.passed is False
+    assert "timed out" in res.output
+
+
 def test_gold_patches_pass_on_all_instances():
     """Acceptance criterion: Gold patch passes on all three instances."""
     for task_id, task in BENCHMARK_TASKS.items():
